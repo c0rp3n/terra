@@ -1,0 +1,15 @@
+[package]
+name = "terra"
+version = "0.1.0"
+edition = "2021"
+description = "Terrain generation and simulation library"
+license = "GPL-3.0"
+
+[dependencies]
+rand = "0.8"
+delaunator = "1.0"
+tiff = "0.10"
+png = "0.17"
+
+[dev-dependencies]
+criterion = "0.5"
