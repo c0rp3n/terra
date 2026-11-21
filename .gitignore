@@ -64,6 +64,9 @@ terra_config.hpp
 terra-cppcheck-build-dir/
 
 
+# Dirge
+.dirge/
+
 # Added by cargo
 
 /target
