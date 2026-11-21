@@ -1,5 +1,5 @@
 use crate::{Vec2, FlowGraph, VecExt};
-
+use petgraph::graph::NodeIndex;
 
 pub struct ThermalErosion {
     points: Vec<Vec2>,
@@ -35,9 +35,11 @@ impl ThermalErosion {
                 let mut mdh = 0.0f64;
                 let mut deposition_nodes = Vec::new();
 
-                let neighbors = self.graph.get_graph().neighbors(i);
+                let node = NodeIndex::new(i);
+                let neighbors = self.graph.get_graph().neighbors(node);
                 for j in neighbors {
-                    let jh = self.heights[*j];
+                    let j_idx = j.index();
+                    let jh = self.heights[j_idx];
                     let dh = ih - jh;
                     if dh <= 0.0 {
                         continue;
@@ -47,11 +49,11 @@ impl ThermalErosion {
                         mdh = dh;
                     }
 
-                    let dist = self.points[i].distance(&self.points[*j]);
+                    let dist = self.points[i].distance(&self.points[j_idx]);
                     let slope = dh / dist;
                     if slope >= self.talus_slope {
                         dh_sum += dh;
-                        deposition_nodes.push((*j, dh));
+                        deposition_nodes.push((j_idx, dh));
                     }
                 }
 

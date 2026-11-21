@@ -1,5 +1,5 @@
 use super::UndirectedGraph;
-
+use petgraph::graph::NodeIndex;
 
 pub const NODE_LAKE: usize = usize::MAX - 1;
 pub const NODE_EXTERNAL: usize = usize::MAX;
@@ -26,14 +26,13 @@ impl FlowGraph {
     pub fn update(&mut self) {
         // Simplified flow routing
         for i in 0..self.flow.len() {
-            let neighbors = self.graph.neighbors(i);
+            let node = NodeIndex::new(i);
+            let neighbors = self.graph.neighbors(node);
             let mut best = NODE_LAKE;
-            let mut best_h = f64::MAX;
             
             for j in neighbors {
-                if *j != i {
-                    best = *j;
-                    best_h = f64::MAX;
+                if j.index() != i {
+                    best = j.index();
                     break;
                 }
             }
