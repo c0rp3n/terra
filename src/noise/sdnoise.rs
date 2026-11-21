@@ -7,9 +7,9 @@ impl SdNoise {
         Self { seed }
     }
 
-    pub fn get(&self, x: f32, y: f32) -> f32 {
+    pub fn get(&self, x: f64, y: f64) -> f64 {
         let hash = self.hash(x as i32, y as i32, self.seed);
-        ((hash % 256) as f32) / 255.0 - 0.5
+        ((hash % 256) as f64) / 255.0 - 0.5
     }
 
     fn hash(&self, x: i32, y: i32, seed: i32) -> i32 {

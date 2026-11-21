@@ -14,11 +14,11 @@ impl Noise {
         }
     }
 
-    pub fn get(&self, x: f32, y: f32) -> f32 {
+    pub fn get(&self, x: f64, y: f64) -> f64 {
         self.sd_noise.get(x, y)
     }
 
-    pub fn erosive(&self, x: f32, y: f32) -> f32 {
+    pub fn erosive(&self, x: f64, y: f64) -> f64 {
         self.erosive_noise.get(x, y)
     }
 }

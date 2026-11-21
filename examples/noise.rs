@@ -11,7 +11,7 @@ fn main() {
     let mut data = Vec::with_capacity(width * height);
     for y in 0..height {
         for x in 0..width {
-            let n = noise.get(x as f32 * 0.01, y as f32 * 0.01);
+            let n = noise.get(x as f64 * 0.01, y as f64 * 0.01);
             data.push(n);
         }
     }

@@ -16,7 +16,7 @@ pub fn rasterize_triangle(width: usize, height: usize, tri: &Triangle, points: &
     for y in min_y..max_y {
         for x in min_x..max_x {
             if x < width && y < height {
-                let p = Vec2::new(x as f32, y as f32);
+                let p = Vec2::new(x as f64, y as f64);
                 if Triangle::point_within(p0, p1, p2, &p) {
                     pixels.push((x, y));
                 }

@@ -27,7 +27,7 @@ fn poisson_disc_sample_all_in_bounds() {
     let mut sampler = PoissonDiscSampler::new();
     let points = sampler.sample(width, height, 5.0, 30);
     for p in &points {
-        assert!(p.x > 0.0 && p.x < width as f32);
-        assert!(p.y > 0.0 && p.y < height as f32);
+        assert!(p.x > 0.0 && p.x < width as f64);
+        assert!(p.y > 0.0 && p.y < height as f64);
     }
 }

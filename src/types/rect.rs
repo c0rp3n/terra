@@ -14,7 +14,7 @@ impl<T> Rect<T> {
     }
 }
 
-impl Rect<f32> {
+impl Rect<f64> {
     pub fn within_extent(&self, p: &Vec2) -> bool {
         p.x >= self.x0 && p.x <= self.x1 && p.y >= self.y0 && p.y <= self.y1
     }

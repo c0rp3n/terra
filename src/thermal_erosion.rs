@@ -1,19 +1,19 @@
 use crate::{Vec2, FlowGraph};
-type tfloat = f32;
+
 
 pub struct ThermalErosion {
     points: Vec<Vec2>,
-    heights: Vec<tfloat>,
+    heights: Vec<f64>,
     graph: FlowGraph,
-    talus_slope: f32,
+    talus_slope: f64,
 }
 
 impl ThermalErosion {
     pub fn new(
         points: Vec<Vec2>,
-        heights: Vec<tfloat>,
+        heights: Vec<f64>,
         graph: FlowGraph,
-        talus_slope: f32,
+        talus_slope: f64,
     ) -> Self {
         Self {
             points,
@@ -31,8 +31,8 @@ impl ThermalErosion {
             for i in 0..self.points.len() {
                 let ih = self.heights[i];
 
-                let mut dh_sum = 0.0f32;
-                let mut mdh = 0.0f32;
+                let mut dh_sum = 0.0f64;
+                let mut mdh = 0.0f64;
                 let mut deposition_nodes = Vec::new();
 
                 let neighbors = self.graph.get_graph().neighbors(i);
@@ -71,7 +71,7 @@ impl ThermalErosion {
         }
     }
 
-    pub fn heights(&self) -> &[tfloat] {
+    pub fn heights(&self) -> &[f64] {
         &self.heights
     }
 }

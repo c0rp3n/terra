@@ -2,16 +2,16 @@
 pub struct HydraulicConfig {
     pub seed: i32,
     pub max_droplet_lifetime: usize,
-    pub initial_speed: f32,
-    pub initial_water_volume: f32,
-    pub erosion_radius: f32,
-    pub sediment_capacity_factor: f32,
-    pub min_sediment_capacity: f32,
-    pub erode_speed: f32,
-    pub deposit_speed: f32,
-    pub inertia: f32,
-    pub gravity: f32,
-    pub evaporate_speed: f32,
+    pub initial_speed: f64,
+    pub initial_water_volume: f64,
+    pub erosion_radius: f64,
+    pub sediment_capacity_factor: f64,
+    pub min_sediment_capacity: f64,
+    pub erode_speed: f64,
+    pub deposit_speed: f64,
+    pub inertia: f64,
+    pub gravity: f64,
+    pub evaporate_speed: f64,
 }
 
 impl Default for HydraulicConfig {

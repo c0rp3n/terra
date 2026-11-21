@@ -1,5 +1,5 @@
 use super::{Vec2, Vec3};
-type tfloat = f32;
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Triangle {
@@ -16,7 +16,7 @@ impl Triangle {
     pub fn vert_indices(&self) -> [usize; 3] {
         [self.v0, self.v1, self.v2]
     }
-    pub fn area(a: &Vec2, b: &Vec2, c: &Vec2) -> tfloat {
+    pub fn area(a: &Vec2, b: &Vec2, c: &Vec2) -> f64 {
         let det = a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y);
         det / 2.0
     }
@@ -30,7 +30,7 @@ impl Triangle {
         a0 + a1 + a2 <= total + eps
     }
 
-    pub fn spatial_interp(p0: &Vec3, p1: &Vec3, p2: &Vec3, p: &Vec2) -> tfloat {
+    pub fn spatial_interp(p0: &Vec3, p1: &Vec3, p2: &Vec3, p: &Vec2) -> f64 {
         let a = p.distance(&p0.to_vec2());
         let b = p.distance(&p1.to_vec2());
         let c = p.distance(&p2.to_vec2());

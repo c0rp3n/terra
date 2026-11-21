@@ -1,13 +1,13 @@
 pub struct Uplift {
-    rate: f32,
+    rate: f64,
 }
 
 impl Uplift {
-    pub fn new(rate: f32) -> Self {
+    pub fn new(rate: f64) -> Self {
         Self { rate }
     }
 
-    pub fn update(&self, heights: &mut [f32]) {
+    pub fn update(&self, heights: &mut [f64]) {
         for h in heights.iter_mut() {
             *h += self.rate;
         }

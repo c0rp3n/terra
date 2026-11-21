@@ -3,9 +3,9 @@ use crate::types::Bitmap;
 pub fn raster(
     x: usize,
     y: usize,
-    min: f32,
-    max: f32,
-    data: &[f32],
+    min: f64,
+    max: f64,
+    data: &[f64],
 ) -> Bitmap {
     let diff = max - min;
     let mut raster = vec![0u8; data.len()];

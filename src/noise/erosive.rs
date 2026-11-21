@@ -11,7 +11,7 @@ impl ErosiveNoise {
         }
     }
 
-    pub fn get(&self, x: f32, y: f32) -> f32 {
+    pub fn get(&self, x: f64, y: f64) -> f64 {
         let n = self.noise.get(x, y);
         n + 0.1 * self.noise.get(x * 2.0, y * 2.0)
     }

@@ -3,9 +3,9 @@ use crate::Bitmap;
 pub fn raster(
     x: usize,
     y: usize,
-    min: f32,
-    max: f32,
-    data: &[f32],
+    min: f64,
+    max: f64,
+    data: &[f64],
     colors: &[(u8, u8, u8)],
 ) -> Bitmap {
     let diff = max - min;

@@ -6,16 +6,16 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 pub struct HydraulicConfig {
     pub seed: i32,
     pub max_droplet_lifetime: usize,
-    pub initial_speed: f32,
-    pub initial_water_volume: f32,
-    pub erosion_radius: f32,
-    pub sediment_capacity_factor: f32,
-    pub min_sediment_capacity: f32,
-    pub erode_speed: f32,
-    pub deposit_speed: f32,
-    pub inertia: f32,
-    pub gravity: f32,
-    pub evaporate_speed: f32,
+    pub initial_speed: f64,
+    pub initial_water_volume: f64,
+    pub erosion_radius: f64,
+    pub sediment_capacity_factor: f64,
+    pub min_sediment_capacity: f64,
+    pub erode_speed: f64,
+    pub deposit_speed: f64,
+    pub inertia: f64,
+    pub gravity: f64,
+    pub evaporate_speed: f64,
 }
 
 impl Default for HydraulicConfig {
@@ -41,15 +41,15 @@ pub struct HydraulicGrid {
     config: HydraulicConfig,
     width: usize,
     height: usize,
-    heights: Vec<f32>,
-    weights: Vec<Vec<(usize, f32)>>,
+    heights: Vec<f64>,
+    weights: Vec<Vec<(usize, f64)>>,
 }
 
 impl HydraulicGrid {
     pub fn new(
         width: usize,
         height: usize,
-        heights: Vec<f32>,
+        heights: Vec<f64>,
         config: HydraulicConfig,
     ) -> Self {
         let weights = vec![vec![]; width * height];
@@ -74,7 +74,7 @@ impl HydraulicGrid {
                 let offset = y * self.width + x;
 
                 let mut weights = Vec::new();
-                let mut weight_sum = 0.0f32;
+                let mut weight_sum = 0.0f64;
 
                 let min_x = if x >= iradius { x - iradius } else { 0 };
                 let min_y = if y >= iradius { y - iradius } else { 0 };
@@ -84,8 +84,8 @@ impl HydraulicGrid {
                 for i in min_y..max_y {
                     for j in min_x..max_x {
                         let offset_ij = i * self.width + j;
-                        let dx = j as f32 - x as f32;
-                        let dy = i as f32 - y as f32;
+                        let dx = j as f64 - x as f64;
+                        let dy = i as f64 - y as f64;
                         let dist2 = dx * dx + dy * dy;
                         if dist2 > r2 {
                             continue;
@@ -105,7 +105,7 @@ impl HydraulicGrid {
         }
     }
 
-    pub fn erode(&mut self, droplets: usize, bounds: Rect<f32>) {
+    pub fn erode(&mut self, droplets: usize, bounds: Rect<f64>) {
         let mut rng = StdRng::seed_from_u64(self.config.seed as u64);
 
         for _ in 0..droplets {
@@ -116,7 +116,7 @@ impl HydraulicGrid {
             let mut dir = Vec2::default();
             let mut speed = self.config.initial_speed;
             let mut water = self.config.initial_water_volume;
-            let mut sediment = 0.0f32;
+            let mut sediment = 0.0f64;
 
             let (dx, dy) = self.droplet_node(p);
             let mut dw = self.droplet_node_weights(p, dx, dy);
@@ -136,8 +136,8 @@ impl HydraulicGrid {
                 let new_p = Vec2::new(p.x + dir.x, p.y + dir.y);
 
                 if (dir.x == 0.0 && dir.y == 0.0) ||
-                   new_p.x < 0.0 || new_p.x >= (self.width - 1) as f32 ||
-                   new_p.y < 0.0 || new_p.y >= (self.height - 1) as f32 {
+                   new_p.x < 0.0 || new_p.x >= (self.width - 1) as f64 ||
+                   new_p.y < 0.0 || new_p.y >= (self.height - 1) as f64 {
                     break;
                 }
 
@@ -210,12 +210,12 @@ impl HydraulicGrid {
 
     fn droplet_node_weights(&self, p: Vec2, x: usize, y: usize) -> Vec2 {
         Vec2::new(
-            math::abs(p.x - x as f32),
-            math::abs(p.y - y as f32),
+            math::abs(p.x - x as f64),
+            math::abs(p.y - y as f64),
         )
     }
 
-    fn droplet_height(&self, weights: Vec2, n00: usize, n01: usize, n10: usize, n11: usize) -> f32 {
+    fn droplet_height(&self, weights: Vec2, n00: usize, n01: usize, n10: usize, n11: usize) -> f64 {
         let h00 = self.heights[n00];
         let h01 = self.heights[n01];
         let h10 = self.heights[n10];
@@ -237,7 +237,15 @@ impl HydraulicGrid {
         Vec2::new(gx, gy)
     }
 
-    pub fn heights(&self) -> &[f32] {
+    pub fn heights(&self) -> &[f64] {
         &self.heights
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
     }
 }

@@ -1,5 +1,5 @@
 use super::UndirectedGraph;
-type tfloat = f32;
+
 
 pub const NODE_LAKE: usize = usize::MAX - 1;
 pub const NODE_EXTERNAL: usize = usize::MAX;
@@ -7,13 +7,13 @@ pub const NODE_EXTERNAL: usize = usize::MAX;
 pub struct FlowGraph {
     pub flow: Vec<usize>,
     pub lakes: Vec<usize>,
-    pub drainage_areas: Vec<tfloat>,
+    pub drainage_areas: Vec<f64>,
     pub sorted_nodes: Vec<usize>,
     graph: UndirectedGraph,
 }
 
 impl FlowGraph {
-    pub fn new(node_count: usize, graph: UndirectedGraph, heights: Vec<tfloat>) -> Self {
+    pub fn new(node_count: usize, graph: UndirectedGraph, heights: Vec<f64>) -> Self {
         Self {
             flow: vec![NODE_LAKE; node_count],
             lakes: Vec::new(),
@@ -28,12 +28,12 @@ impl FlowGraph {
         for i in 0..self.flow.len() {
             let neighbors = self.graph.neighbors(i);
             let mut best = NODE_LAKE;
-            let mut best_h = f32::MAX;
+            let mut best_h = f64::MAX;
             
             for j in neighbors {
                 if *j != i {
                     best = *j;
-                    best_h = f32::MAX;
+                    best_h = f64::MAX;
                     break;
                 }
             }

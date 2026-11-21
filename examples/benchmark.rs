@@ -5,10 +5,10 @@ fn benchmark_fbm_noise(c: &mut Criterion) {
     let noise = SdNoise::new(1337);
     c.bench_function("fbm_noise", |b| {
         b.iter(|| {
-            let mut sum = 0.0f32;
+            let mut sum = 0.0f64;
             for y in 0..512 {
                 for x in 0..512 {
-                    sum += noise.get(x as f32 * 0.002, y as f32 * 0.002);
+                    sum += noise.get(x as f64 * 0.002, y as f64 * 0.002);
                 }
             }
             sum
@@ -20,10 +20,10 @@ fn benchmark_billowy_noise(c: &mut Criterion) {
     let noise = SdNoise::new(1337);
     c.bench_function("billowy_noise", |b| {
         b.iter(|| {
-            let mut sum = 0.0f32;
+            let mut sum = 0.0f64;
             for y in 0..512 {
                 for x in 0..512 {
-                    let n = noise.get(x as f32 * 0.002, y as f32 * 0.002);
+                    let n = noise.get(x as f64 * 0.002, y as f64 * 0.002);
                     sum += n.abs();
                 }
             }
@@ -36,10 +36,10 @@ fn benchmark_ridged_noise(c: &mut Criterion) {
     let noise = SdNoise::new(1337);
     c.bench_function("ridged_noise", |b| {
         b.iter(|| {
-            let mut sum = 0.0f32;
+            let mut sum = 0.0f64;
             for y in 0..512 {
                 for x in 0..512 {
-                    let n = noise.get(x as f32 * 0.002, y as f32 * 0.002);
+                    let n = noise.get(x as f64 * 0.002, y as f64 * 0.002);
                     sum += 1.0 - n.abs();
                 }
             }
@@ -52,10 +52,10 @@ fn benchmark_erosive_noise(c: &mut Criterion) {
     let noise = ErosiveNoise::new(1337);
     c.bench_function("erosive_noise", |b| {
         b.iter(|| {
-            let mut sum = 0.0f32;
+            let mut sum = 0.0f64;
             for y in 0..512 {
                 for x in 0..512 {
-                    sum += noise.get(x as f32 * 0.002, y as f32 * 0.002);
+                    sum += noise.get(x as f64 * 0.002, y as f64 * 0.002);
                 }
             }
             sum

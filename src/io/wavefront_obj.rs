@@ -2,7 +2,7 @@ use crate::{Vec2, Vec3, Triangle};
 use std::fs::File;
 use std::io::Write;
 
-pub fn write_obj(filepath: &str, points: &[Vec2], heights: &[f32], triangles: &[Triangle]) {
+pub fn write_obj(filepath: &str, points: &[Vec2], heights: &[f64], triangles: &[Triangle]) {
     let mut file = File::create(filepath).unwrap();
     
     for (i, p) in points.iter().enumerate() {

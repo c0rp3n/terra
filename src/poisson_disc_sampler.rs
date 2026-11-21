@@ -3,9 +3,9 @@ use crate::math;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
 pub struct PoissonDiscSampler {
-    width: f32,
-    height: f32,
-    min_distance: f32,
+    width: f64,
+    height: f64,
+    min_distance: f64,
     rng: StdRng,
     points: Vec<Vec2>,
     active: Vec<usize>,
@@ -34,16 +34,16 @@ impl PoissonDiscSampler {
         &mut self,
         width: usize,
         height: usize,
-        min_distance: f32,
+        min_distance: f64,
         max_attempts: usize,
     ) -> Vec<Vec2> {
-        self.width = width as f32;
-        self.height = height as f32;
+        self.width = width as f64;
+        self.height = height as f64;
         self.min_distance = min_distance;
 
         self.hash_grid = HashGrid::new(width, height, min_distance);
 
-        let point_estimate = 0.8 * ((width as f32) * (height as f32)) / (min_distance * min_distance);
+        let point_estimate = 0.8 * ((width as f64) * (height as f64)) / (min_distance * min_distance);
         self.points.reserve(point_estimate as usize);
 
         let mut start = Vec2 {
@@ -76,13 +76,13 @@ impl PoissonDiscSampler {
         result
     }
 
-    fn random(&mut self, range: f32) -> f32 {
+    fn random(&mut self, range: f64) -> f64 {
         self.rng.gen_range(0.0..range)
     }
 
     fn point_around(&mut self, p: &Vec2) -> Vec2 {
         let radius = self.min_distance * math::sqrt(3.0).sqrt() * self.random(3.0);
-        let angle = self.random((2.0 * math::PI) as f32);
+        let angle = self.random((2.0 * math::PI) as f64);
 
         Vec2 {
             x: p.x + (angle.cos() * radius),

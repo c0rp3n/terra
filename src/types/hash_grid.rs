@@ -1,23 +1,23 @@
 use super::Vec2;
-type tfloat = f32;
 
-const SQRT1_2: f32 = 0.7071067811865476;
+
+const SQRT1_2: f64 = 0.7071067811865476;
 
 pub struct HashGrid {
-    cell_size: f32,
+    cell_size: f64,
     grid_width: usize,
     grid_height: usize,
     grid: Vec<Vec<Option<usize>>>,
 }
 
 impl HashGrid {
-    pub const SQRT1_2: f32 = SQRT1_2;
+    pub const SQRT1_2: f64 = SQRT1_2;
     pub const CELL_EMPTY: usize = usize::MAX;
 
-    pub fn new(width: usize, height: usize, radius: tfloat) -> Self {
+    pub fn new(width: usize, height: usize, radius: f64) -> Self {
         let cell_size = radius * SQRT1_2;
-        let grid_width = ((width as f32) / cell_size).ceil() as usize + 1;
-        let grid_height = ((height as f32) / cell_size).ceil() as usize + 1;
+        let grid_width = ((width as f64) / cell_size).ceil() as usize + 1;
+        let grid_height = ((height as f64) / cell_size).ceil() as usize + 1;
         
         let mut grid = Vec::with_capacity(grid_width * grid_height);
         for _ in 0..grid_width {
@@ -33,7 +33,7 @@ impl HashGrid {
         }
     }
 
-    pub fn cell_size(&self) -> f32 {
+    pub fn cell_size(&self) -> f64 {
         self.cell_size
     }
 
