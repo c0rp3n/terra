@@ -1,3 +1,4 @@
+#[derive(Clone, Copy)]
 pub struct StreamPowerEquation {
     k: f64,
     m: f64,

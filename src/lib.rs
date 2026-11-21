@@ -25,4 +25,10 @@ pub mod slope;
 pub mod thermal_erosion;
 pub mod uplift;
 pub mod stream_power_equation;
+pub mod fluvial_erosion;
+pub mod terrain_generator;
 pub mod rasteriser;
+
+// Re-exports for convenience
+pub use fluvial_erosion::FluvialErosion;
+pub use terrain_generator::TerrainGenerator;
