@@ -1,4 +1,4 @@
-use crate::{Vec2, Vec3, HashGrid, Rect, INVALID_TRIANGLE};
+use crate::{Vec2, Vec3, HashGrid, Rect, INVALID_TRIANGLE, VecExt};
 use crate::types::triangle::Triangle;
 use crate::math;
 
@@ -83,11 +83,11 @@ impl HydraulicGraph {
             for _ in 0..self.config.max_droplet_lifetime {
                 let grad = self.compute_gradient(tri, &p, h);
                 dir = Vec2::new(
-                    (dir.x * self.config.inertia) - (grad.x * (1.0 - self.config.inertia)),
-                    (dir.y * self.config.inertia) - (grad.y * (1.0 - self.config.inertia)),
+                    (dir[0] * self.config.inertia) - (grad[0] * (1.0 - self.config.inertia)),
+                    (dir[1] * self.config.inertia) - (grad[1] * (1.0 - self.config.inertia)),
                 );
-                p.x += dir.x;
-                p.y += dir.y;
+                p[0] += dir[0];
+                p[1] += dir[1];
 
                 if !bounds.within_extent(&p) {
                     break;
@@ -151,9 +151,9 @@ impl HydraulicGraph {
     }
 
     fn interpolate_height(&self, tri: Triangle, p: &Vec2) -> f64 {
-        let p0 = Vec3 { x: self.points[tri.v0].x, y: self.points[tri.v0].y, z: self.heights[tri.v0] };
-        let p1 = Vec3 { x: self.points[tri.v1].x, y: self.points[tri.v1].y, z: self.heights[tri.v1] };
-        let p2 = Vec3 { x: self.points[tri.v2].x, y: self.points[tri.v2].y, z: self.heights[tri.v2] };
+        let p0 = Vec3::new(self.points[tri.v0][0], self.points[tri.v0][1], self.heights[tri.v0]);
+        let p1 = Vec3::new(self.points[tri.v1][0], self.points[tri.v1][1], self.heights[tri.v1]);
+        let p2 = Vec3::new(self.points[tri.v2][0], self.points[tri.v2][1], self.heights[tri.v2]);
         Triangle::spatial_interp(&p0, &p1, &p2, p)
     }
 
@@ -165,19 +165,19 @@ impl HydraulicGraph {
         let h1 = self.heights[tri.v1];
         let h2 = self.heights[tri.v2];
 
-        let e0 = Vec2::new(p0.x - p.x, p0.y - p.y);
-        let e1 = Vec2::new(p1.x - p.x, p1.y - p.y);
-        let e2 = Vec2::new(p2.x - p.x, p2.y - p.y);
+        let e0 = Vec2::new(p0[0] - p[0], p0[1] - p[1]);
+        let e1 = Vec2::new(p1[0] - p[0], p1[1] - p[1]);
+        let e2 = Vec2::new(p2[0] - p[0], p2[1] - p[1]);
         let d0 = h0 - h;
         let d1 = h1 - h;
         let d2 = h2 - h;
 
         if d0 > d1 && d0 > d2 {
-            return Vec2::new(-e0.x / d0, -e0.y / d0);
+            return Vec2::new(-e0[0] / d0, -e0[1] / d0);
         } else if d1 > d2 {
-            return Vec2::new(-e1.x / d1, -e1.y / d1);
+            return Vec2::new(-e1[0] / d1, -e1[1] / d1);
         } else {
-            return Vec2::new(-e2.x / d2, -e2.y / d2);
+            return Vec2::new(-e2[0] / d2, -e2[1] / d2);
         }
     }
 

@@ -1,4 +1,4 @@
-use crate::types::{Vec2, HashGrid};
+use crate::types::{Vec2, HashGrid, VecExt};
 use crate::math;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -46,13 +46,13 @@ impl PoissonDiscSampler {
         let point_estimate = 0.8 * ((width as f64) * (height as f64)) / (min_distance * min_distance);
         self.points.reserve(point_estimate as usize);
 
-        let mut start = Vec2 {
-            x: self.random(self.width),
-            y: self.random(self.height),
-        };
+        let mut start = Vec2::new(
+            self.random(self.width),
+            self.random(self.height),
+        );
         while !self.in_area(&start) {
-            start.x = self.random(self.width);
-            start.y = self.random(self.height);
+            start[0] = self.random(self.width);
+            start[1] = self.random(self.height);
         }
 
         self.add(&start);
@@ -84,14 +84,14 @@ impl PoissonDiscSampler {
         let radius = self.min_distance * math::sqrt(3.0).sqrt() * self.random(3.0);
         let angle = self.random((2.0 * math::PI) as f64);
 
-        Vec2 {
-            x: p.x + (angle.cos() * radius),
-            y: p.y + (angle.sin() * radius),
-        }
+        Vec2::new(
+            p[0] + (angle.cos() * radius),
+            p[1] + (angle.sin() * radius),
+        )
     }
 
     fn in_area(&self, p: &Vec2) -> bool {
-        p.x > 0.0 && p.x < self.width && p.y > 0.0 && p.y < self.height
+        p[0] > 0.0 && p[0] < self.width && p[1] > 0.0 && p[1] < self.height
     }
 
     fn add(&mut self, p: &Vec2) {

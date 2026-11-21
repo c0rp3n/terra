@@ -5,40 +5,40 @@ use terra::Triangle;
 #[test]
 fn vec2_default() {
     let v = Vec2::default();
-    assert_eq!(v.x, 0.0);
-    assert_eq!(v.y, 0.0);
+    assert_eq!(v[0], 0.0);
+    assert_eq!(v[1], 0.0);
 }
 
 #[test]
 fn vec2_new() {
     let v = Vec2::new(1.0, 2.0);
-    assert_eq!(v.x, 1.0);
-    assert_eq!(v.y, 2.0);
+    assert_eq!(v[0], 1.0);
+    assert_eq!(v[1], 2.0);
 }
 
 #[test]
 fn vec3_default() {
     let v = Vec3::default();
-    assert_eq!(v.x, 0.0);
-    assert_eq!(v.y, 0.0);
-    assert_eq!(v.z, 0.0);
+    assert_eq!(v[0], 0.0);
+    assert_eq!(v[1], 0.0);
+    assert_eq!(v[2], 0.0);
 }
 
 #[test]
 fn vec3_new() {
     let v = Vec3::new(1.0, 2.0, 3.0);
-    assert_eq!(v.x, 1.0);
-    assert_eq!(v.y, 2.0);
-    assert_eq!(v.z, 3.0);
+    assert_eq!(v[0], 1.0);
+    assert_eq!(v[1], 2.0);
+    assert_eq!(v[2], 3.0);
 }
 
 #[test]
 fn vec3_from_vec2() {
     let v2 = Vec2::new(1.0, 2.0);
-    let v3 = Vec3::from_vec2(v2, 3.0);
-    assert_eq!(v3.x, 1.0);
-    assert_eq!(v3.y, 2.0);
-    assert_eq!(v3.z, 3.0);
+    let v3 = Vec3::new(v2[0], v2[1], 3.0);
+    assert_eq!(v3[0], 1.0);
+    assert_eq!(v3[1], 2.0);
+    assert_eq!(v3[2], 3.0);
 }
 
 #[test]

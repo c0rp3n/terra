@@ -10,6 +10,7 @@ rand = "0.8"
 delaunator = "1.0"
 tiff = "0.10"
 png = "0.17"
+nalgebra = "0.33"
 
 [dev-dependencies]
 criterion = "0.5"

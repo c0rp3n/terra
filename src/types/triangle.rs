@@ -1,4 +1,4 @@
-use super::{Vec2, Vec3};
+use super::{Vec2, Vec3, VecExt, Vec3Ext};
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -17,7 +17,7 @@ impl Triangle {
         [self.v0, self.v1, self.v2]
     }
     pub fn area(a: &Vec2, b: &Vec2, c: &Vec2) -> f64 {
-        let det = a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y);
+        let det = a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]);
         det / 2.0
     }
 
@@ -38,17 +38,17 @@ impl Triangle {
         let wa = a / t;
         let wb = b / t;
         let wc = c / t;
-        p0.z * wa + p1.z * wb + p2.z * wc
+        p0[2] * wa + p1[2] * wb + p2[2] * wc
     }
 
     pub fn normal(p0: &Vec3, p1: &Vec3, p2: &Vec3) -> Vec3 {
         let e1 = p1.clone() - p0.clone();
         let e2 = p2.clone() - p0.clone();
-        let n = Vec3 {
-            x: e1.y * e2.z - e1.z * e2.y,
-            y: e1.z * e2.x - e1.x * e2.z,
-            z: e1.x * e2.y - e1.y * e2.x,
-        };
+        let n = Vec3::new(
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        );
         n.normalize()
     }
 }

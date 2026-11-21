@@ -7,8 +7,8 @@ pub fn write_obj(filepath: &str, points: &[Vec2], heights: &[f64], triangles: &[
     
     for (i, p) in points.iter().enumerate() {
         let h = heights[i];
-        let p3 = Vec3::new(p.x, p.y, h);
-        writeln!(file, "v {} {} {}", p3.x, p3.y, p3.z).unwrap();
+        let p3 = Vec3::new(p[0], p[1], h);
+        writeln!(file, "v {} {} {}", p3[0], p3[1], p3[2]).unwrap();
     }
     
     for tri in triangles {

@@ -46,8 +46,8 @@ impl HashGrid {
     }
 
     fn cell_index(&self, p: &Vec2) -> (usize, usize) {
-        let x = (p.x / self.cell_size) as i32;
-        let y = (p.y / self.cell_size) as i32;
+        let x = (p[0] / self.cell_size) as i32;
+        let y = (p[1] / self.cell_size) as i32;
         (x as usize, y as usize)
     }
 

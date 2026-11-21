@@ -1,4 +1,4 @@
-use crate::types::{Vec2, FlowGraph, NODE_LAKE};
+use crate::types::{Vec2, FlowGraph, NODE_LAKE, VecExt};
 
 pub struct Slope {
     pub slopes: Vec<f64>,

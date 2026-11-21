@@ -8,7 +8,7 @@ pub mod types;
 
 // Core type re-exports
 pub use types::{
-    Vec2, Vec3, Triangle,
+    Vec2, Vec3, VecExt, Vec3Ext, Triangle,
     INVALID_NODE, INVALID_TRIANGLE,
     NODE_LAKE,
     Rect, HashGrid, FlowGraph, UndirectedGraph, Bitmap,

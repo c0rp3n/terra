@@ -52,12 +52,12 @@ impl Voronoi {
 }
 
 fn circumcenter(a: &Vec2, b: &Vec2, c: &Vec2) -> Option<Vec2> {
-    let ax = a.x;
-    let ay = a.y;
-    let bx = b.x;
-    let by = b.y;
-    let cx = c.x;
-    let cy = c.y;
+    let ax = a[0];
+    let ay = a[1];
+    let bx = b[0];
+    let by = b[1];
+    let cx = c[0];
+    let cy = c[1];
     
     let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
     if d == 0.0 {
@@ -67,7 +67,7 @@ fn circumcenter(a: &Vec2, b: &Vec2, c: &Vec2) -> Option<Vec2> {
     let ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d;
     let uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d;
     
-    Some(Vec2 { x: ux, y: uy })
+    Some(Vec2::new(ux, uy))
 }
 
 fn triangles_share_edge(t1: &Triangle, t2: &Triangle) -> bool {

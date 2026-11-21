@@ -1,4 +1,4 @@
-use crate::{Vec2, Rect};
+use crate::{Vec2, Rect, VecExt};
 use crate::math;
 
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -128,16 +128,16 @@ impl HydraulicGrid {
                 let grad = self.droplet_gradient(dw, n00, n01, n10, n11);
                 let inertia = self.config.inertia;
                 let new_dir = Vec2::new(
-                    dir.x * inertia - grad.x * (1.0 - inertia),
-                    dir.y * inertia - grad.y * (1.0 - inertia),
+                    dir[0] * inertia - grad[0] * (1.0 - inertia),
+                    dir[1] * inertia - grad[1] * (1.0 - inertia),
                 );
                 dir = new_dir.normalized();
 
-                let new_p = Vec2::new(p.x + dir.x, p.y + dir.y);
+                let new_p = Vec2::new(p[0] + dir[0], p[1] + dir[1]);
 
-                if (dir.x == 0.0 && dir.y == 0.0) ||
-                   new_p.x < 0.0 || new_p.x >= (self.width - 1) as f64 ||
-                   new_p.y < 0.0 || new_p.y >= (self.height - 1) as f64 {
+                if (dir[0] == 0.0 && dir[1] == 0.0) ||
+                   new_p[0] < 0.0 || new_p[0] >= (self.width - 1) as f64 ||
+                   new_p[1] < 0.0 || new_p[1] >= (self.height - 1) as f64 {
                     break;
                 }
 

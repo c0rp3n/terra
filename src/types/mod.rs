@@ -16,4 +16,4 @@ pub use rect::Rect;
 pub use triangle::{Triangle, INVALID_NODE, INVALID_TRIANGLE};
 pub use undirected_edge::UndirectedEdge;
 pub use undirected_graph::UndirectedGraph;
-pub use vec::{Vec2, Vec3};
+pub use vec::{Vec2, Vec3, VecExt, Vec3Ext};

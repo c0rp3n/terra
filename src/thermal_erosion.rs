@@ -1,4 +1,4 @@
-use crate::{Vec2, FlowGraph};
+use crate::{Vec2, FlowGraph, VecExt};
 
 
 pub struct ThermalErosion {

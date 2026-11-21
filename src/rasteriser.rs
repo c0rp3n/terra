@@ -8,10 +8,10 @@ pub fn rasterize_triangle(width: usize, height: usize, tri: &Triangle, points: &
     let p2 = &points[tri.v2];
     
     // Find bounding box
-    let min_x = p0.x.min(p1.x).min(p2.x) as usize;
-    let max_x = p0.x.max(p1.x).max(p2.x) as usize + 1;
-    let min_y = p0.y.min(p1.y).min(p2.y) as usize;
-    let max_y = p0.y.max(p1.y).max(p2.y) as usize + 1;
+    let min_x = p0[0].min(p1[0]).min(p2[0]) as usize;
+    let max_x = p0[0].max(p1[0]).max(p2[0]) as usize + 1;
+    let min_y = p0[1].min(p1[1]).min(p2[1]) as usize;
+    let max_y = p0[1].max(p1[1]).max(p2[1]) as usize + 1;
     
     for y in min_y..max_y {
         for x in min_x..max_x {
