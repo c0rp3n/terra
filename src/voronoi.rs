@@ -51,6 +51,12 @@ impl Voronoi {
     }
 }
 
+impl Default for Voronoi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn circumcenter(a: &Vec2, b: &Vec2, c: &Vec2) -> Option<Vec2> {
     let ax = a[0];
     let ay = a[1];

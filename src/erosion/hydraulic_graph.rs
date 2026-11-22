@@ -173,11 +173,11 @@ impl HydraulicGraph {
         let d2 = h2 - h;
 
         if d0 > d1 && d0 > d2 {
-            return Vec2::new(-e0[0] / d0, -e0[1] / d0);
+            Vec2::new(-e0[0] / d0, -e0[1] / d0)
         } else if d1 > d2 {
-            return Vec2::new(-e1[0] / d1, -e1[1] / d1);
+            Vec2::new(-e1[0] / d1, -e1[1] / d1)
         } else {
-            return Vec2::new(-e2[0] / d2, -e2[1] / d2);
+            Vec2::new(-e2[0] / d2, -e2[1] / d2)
         }
     }
 

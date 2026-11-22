@@ -42,8 +42,8 @@ impl Triangle {
     }
 
     pub fn normal(p0: &Vec3, p1: &Vec3, p2: &Vec3) -> Vec3 {
-        let e1 = p1.clone() - p0.clone();
-        let e2 = p2.clone() - p0.clone();
+        let e1 = *p1 - *p0;
+        let e2 = *p2 - *p0;
         let n = Vec3::new(
             e1[1] * e2[2] - e1[2] * e2[1],
             e1[2] * e2[0] - e1[0] * e2[2],

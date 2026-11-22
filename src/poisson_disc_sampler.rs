@@ -82,7 +82,7 @@ impl PoissonDiscSampler {
 
     fn point_around(&mut self, p: &Vec2) -> Vec2 {
         let radius = self.min_distance * math::sqrt(3.0).sqrt() * self.random(3.0);
-        let angle = self.random((2.0 * math::PI) as f64);
+        let angle = self.random(2.0 * math::PI);
 
         Vec2::new(
             p[0] + (angle.cos() * radius),
@@ -116,5 +116,11 @@ impl PoissonDiscSampler {
         }
 
         false
+    }
+}
+
+impl Default for PoissonDiscSampler {
+    fn default() -> Self {
+        Self::new()
     }
 }

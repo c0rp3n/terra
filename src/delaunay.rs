@@ -9,8 +9,8 @@ pub fn triangulate(points: &[Vec2]) -> Vec<Triangle> {
     let pts: Vec<Point> = points
         .iter()
         .map(|p| Point {
-            x: p[0] as f64,
-            y: p[1] as f64,
+            x: p[0],
+            y: p[1],
         })
         .collect();
 

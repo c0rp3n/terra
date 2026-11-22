@@ -76,8 +76,8 @@ impl HydraulicGrid {
                 let mut weights = Vec::new();
                 let mut weight_sum = 0.0f64;
 
-                let min_x = if x >= iradius { x - iradius } else { 0 };
-                let min_y = if y >= iradius { y - iradius } else { 0 };
+                let min_x = x.saturating_sub(iradius);
+                let min_y = y.saturating_sub(iradius);
                 let max_x = if x + iradius + 1 < self.width { x + iradius + 1 } else { self.width };
                 let max_y = if y + iradius + 1 < self.height { y + iradius + 1 } else { self.height };
 

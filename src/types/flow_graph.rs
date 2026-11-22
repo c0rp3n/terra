@@ -83,15 +83,15 @@ impl FlowGraph {
 
         // Topological sort: start with sinks (nodes with no inflow)
         let mut queue: Vec<usize> = Vec::new();
-        for i in 0..self.flow.len() {
-            if inflow_count[i] == 0 {
+        for (i, count) in inflow_count.iter().enumerate() {
+            if *count == 0 {
                 queue.push(i);
             }
         }
 
         self.sorted_nodes.clear();
-        while !queue.is_empty() {
-            let node = queue.pop().unwrap();
+        while let Some(node) = queue.pop() {
+            
             self.sorted_nodes.push(node);
 
             // Accumulate drainage area to downstream node

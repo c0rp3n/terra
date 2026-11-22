@@ -1,7 +1,7 @@
 use super::Vec2;
+use std::f64::consts::FRAC_1_SQRT_2;
 
-
-const SQRT1_2: f64 = 0.7071067811865476;
+const SQRT1_2: f64 = FRAC_1_SQRT_2;
 
 pub struct HashGrid {
     cell_size: f64,
