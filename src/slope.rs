@@ -7,8 +7,8 @@ pub struct Slope {
 impl Slope {
     pub fn new(
         points: &[Vec2],
-        heights: &[f64],
-        flow: &FlowGraph,
+        _heights: &[f64],
+        _flow: &FlowGraph,
     ) -> Self {
         let slopes = vec![0.0f64; points.len()];
         Slope { slopes }

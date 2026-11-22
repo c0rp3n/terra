@@ -1,5 +1,4 @@
 use crate::noise::SdNoise;
-use crate::types::Vec2;
 
 /// Uplift pattern trait - generates a heightmap of uplift rates
 /// The heightmap is sampled at each point's location to determine uplift rate
@@ -173,14 +172,14 @@ impl Uplift for PiecewiseUplift {
 /// User-provided custom uplift map
 pub struct CustomUplift {
     map: Vec<f64>,
-    width: usize,
-    height: usize,
+    _width: usize,
+    _height: usize,
 }
 
 impl CustomUplift {
     pub fn new(width: usize, height: usize, map: Vec<f64>) -> Self {
         assert!(map.len() == width * height, "map size must match width*height");
-        Self { map, width, height }
+        Self { map, _width: width, _height: height }
     }
 }
 

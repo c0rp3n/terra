@@ -37,7 +37,7 @@ impl Default for HydraulicConfig {
 pub struct HydraulicGraph {
     config: HydraulicConfig,
     points: Vec<Vec2>,
-    hash_grid: HashGrid,
+    _hash_grid: HashGrid,
     triangles: Vec<Triangle>,
     heights: Vec<f64>,
 }
@@ -53,7 +53,7 @@ impl HydraulicGraph {
         Self {
             config,
             points,
-            hash_grid,
+            _hash_grid: hash_grid,
             triangles,
             heights,
         }

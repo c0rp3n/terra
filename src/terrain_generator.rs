@@ -50,7 +50,7 @@ impl TerrainGenerator {
         let graph = self.build_graph(&triangles);
         let flat_points = self.flatten_points(&points);
 
-        for iter in 0..iterations {
+        for _iter in 0..iterations {
             // Tectonic uplift - sample uplift map at each point
             for i in 0..points.len() {
                 let rate = sample_uplift_map(&uplift_map, width, height, points[i][0], points[i][1]);
@@ -117,7 +117,7 @@ impl TerrainGenerator {
             .map(|m| m + 1)
             .unwrap_or(0);
 
-        for i in 0..node_count {
+        for _i in 0..node_count {
             graph.add_node(());
         }
 
