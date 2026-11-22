@@ -2,10 +2,11 @@ use crate::poisson_disc_sampler::PoissonDiscSampler;
 use crate::delaunay::triangulate;
 use crate::noise::SdNoise;
 use crate::types::{FlowGraph, Vec2, Triangle};
-use crate::uplift::Uplift;
+use crate::uplift::{Uplift, sample_uplift_map};
 use crate::thermal_erosion::ThermalErosion;
 use crate::fluvial_erosion::FluvialErosion;
 use crate::stream_power_equation::StreamPowerEquation;
+use std::boxed::Box;
 use petgraph::graph::NodeIndex;
 
 pub struct TerrainGenerator {
@@ -17,13 +18,14 @@ impl TerrainGenerator {
         Self { seed }
     }
 
-    pub fn generate(
+    pub fn generate_with_uplift(
         &self,
         width: usize,
         height: usize,
         min_distance: f64,
         scale: f64,
         iterations: usize,
+        uplift: Box<dyn Uplift>,
     ) -> (Vec<Vec2>, Vec<Triangle>, Vec<f64>) {
         // Step 1: Generate points using Poisson disc sampling
         let mut sampler = PoissonDiscSampler::new();
@@ -40,15 +42,20 @@ impl TerrainGenerator {
             heights.push(h);
         }
 
+        // Step 4: Generate uplift map
+        let uplift_map = uplift.generate(width, height);
+
         // Step 5: Run iterative uplift/erosion cycle
-        let uplift = Uplift::new(1.0, self.seed, 0.01);
         let stream_power = StreamPowerEquation::new(0.01, 0.5, 1.0);
         let graph = self.build_graph(&triangles);
         let flat_points = self.flatten_points(&points);
 
         for iter in 0..iterations {
-            // Tectonic uplift
-            uplift.update(&points, &mut heights);
+            // Tectonic uplift - sample uplift map at each point
+            for i in 0..points.len() {
+                let rate = sample_uplift_map(&uplift_map, width, height, points[i][0], points[i][1]);
+                heights[i] += rate;
+            }
 
             // Thermal erosion
             let flow_graph = FlowGraph::new(
@@ -84,6 +91,19 @@ impl TerrainGenerator {
         }
 
         (points, triangles, heights)
+    }
+
+    pub fn generate(
+        &self,
+        width: usize,
+        height: usize,
+        min_distance: f64,
+        scale: f64,
+        iterations: usize,
+    ) -> (Vec<Vec2>, Vec<Triangle>, Vec<f64>) {
+        use crate::uplift::NoiseUplift;
+        let uplift = Box::new(NoiseUplift::new(1.0, self.seed, 0.01));
+        self.generate_with_uplift(width, height, min_distance, scale, iterations, uplift)
     }
 
     fn build_graph(&self, triangles: &[Triangle]) -> crate::types::UndirectedGraph {

@@ -32,3 +32,4 @@ pub mod rasteriser;
 // Re-exports for convenience
 pub use fluvial_erosion::FluvialErosion;
 pub use terrain_generator::TerrainGenerator;
+pub use uplift::{Uplift, ConstantUplift, NoiseUplift, DiscUplift, SmoothUplift, PiecewiseUplift, CustomUplift, sample_uplift_map};
