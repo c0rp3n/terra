@@ -1,8 +1,12 @@
 use crate::noise::SdNoise;
-use crate::types::{FlowGraph, UndirectedGraph, Vec2, VecExt};
-use petgraph::graph::NodeIndex;
+use crate::types::{FlowGraph, MeshTopology, UndirectedGraph, Vec2};
+use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+const PAR_NODE_THRESHOLD: usize = 1024;
+const MAX_PARALLEL_PULL_ROUNDS: usize = 8;
 
 /// Thermal erosion maximum talus angle specification (Cordonnier et al. 2016, Sec. 5 & Sec. 6.4).
 #[derive(Clone, Debug)]
@@ -52,6 +56,18 @@ impl Default for ThermalSlopeMode {
 impl ThermalSlopeMode {
     pub fn is_enabled(&self) -> bool {
         !matches!(self, Self::Disabled)
+    }
+
+    /// Return `Some(tan_max)` when the slope ceiling is spatially uniform across all positions and elevations.
+    #[inline]
+    fn uniform_slope_tan(&self) -> Option<f64> {
+        match *self {
+            Self::Uniform { max_angle_deg } => {
+                Some(max_angle_deg.clamp(0.5, 89.0).to_radians().tan())
+            }
+            Self::UniformSlope { max_slope } => Some(max_slope.max(1e-4)),
+            _ => None,
+        }
     }
 
     /// Evaluate `tan(theta_max)` at position `p` and elevation `h`.
@@ -154,8 +170,46 @@ impl Ord for HeapNode {
     }
 }
 
-/// Enforce the paper's thermal talus slope ceiling over the full mesh graph `G` in `O(N log N)`
-/// via upward Dijkstra Lipschitz projection from low elevations to high elevations.
+/// Reusable scratch buffers for allocation-free thermal slope projection across simulation steps.
+#[derive(Default)]
+pub(crate) struct ThermalWorkspace {
+    tan_limits: Vec<f64>,
+    scratch_heights: Vec<f64>,
+    finalized: Vec<bool>,
+    heap: BinaryHeap<HeapNode>,
+}
+
+impl ThermalWorkspace {
+    pub(crate) fn with_capacity(n: usize) -> Self {
+        Self {
+            tan_limits: Vec::with_capacity(n),
+            scratch_heights: Vec::with_capacity(n),
+            finalized: Vec::with_capacity(n),
+            heap: BinaryHeap::with_capacity(n / 4),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TanLimitView<'a> {
+    Uniform(f64),
+    PerNode(&'a [f64]),
+}
+
+impl TanLimitView<'_> {
+    #[inline]
+    fn get(&self, idx: usize) -> f64 {
+        match *self {
+            Self::Uniform(val) => val,
+            Self::PerNode(slice) => slice[idx],
+        }
+    }
+}
+
+/// Enforce the paper's thermal talus slope ceiling over the full mesh graph `G`
+/// via parallel synchronous Bellman-Ford pull rounds (resolving short cross-divide talus chains
+/// without heap overhead) followed by active-source upward Dijkstra fallback for any remaining
+/// long-chain avalanches.
 ///
 /// External river-mouth nodes (`is_external[i] == true`) remain fixed, and interior node
 /// elevations are only ever reduced so every edge `(u, v)` with `h_v > h_u` satisfies
@@ -171,45 +225,145 @@ pub fn apply_thermal_slope_limit(
     if n == 0 || !mode.is_enabled() {
         return;
     }
+    let topology = MeshTopology::from_graph_points(points, graph);
+    let mut ws = ThermalWorkspace::with_capacity(n);
+    apply_thermal_slope_limit_csr(points, heights, &topology, is_external, mode, &mut ws);
+}
 
-    let tan_limits: Vec<f64> = (0..n)
-        .map(|i| {
-            mode.max_slope_tan(&points[i], heights[i])
-                .unwrap_or(f64::INFINITY)
-        })
-        .collect();
-
-    let mut finalized = vec![false; n];
-    let mut heap = BinaryHeap::with_capacity(n * 2);
-    for (i, &h) in heights.iter().enumerate() {
-        heap.push(HeapNode {
-            height: h,
-            index: i,
-        });
+pub(crate) fn apply_thermal_slope_limit_csr(
+    points: &[Vec2],
+    heights: &mut [f64],
+    topology: &MeshTopology,
+    is_external: &[bool],
+    mode: &ThermalSlopeMode,
+    ws: &mut ThermalWorkspace,
+) {
+    let n = points.len();
+    if n == 0 || !mode.is_enabled() {
+        return;
     }
 
-    while let Some(HeapNode { height: h_u, index: u }) = heap.pop() {
-        if finalized[u] {
+    let tan_view = if let Some(uniform_tan) = mode.uniform_slope_tan() {
+        TanLimitView::Uniform(uniform_tan)
+    } else {
+        ws.tan_limits.resize(n, f64::INFINITY);
+        if n >= PAR_NODE_THRESHOLD {
+            ws.tan_limits
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(i, out)| {
+                    *out = mode
+                        .max_slope_tan(&points[i], heights[i])
+                        .unwrap_or(f64::INFINITY);
+                });
+        } else {
+            for (i, out) in ws.tan_limits.iter_mut().enumerate() {
+                *out = mode
+                    .max_slope_tan(&points[i], heights[i])
+                    .unwrap_or(f64::INFINITY);
+            }
+        }
+        TanLimitView::PerNode(&ws.tan_limits)
+    };
+
+    ws.scratch_heights.resize(n, 0.0);
+
+    // Phase 1: Parallel synchronous pull relaxation rounds (`src -> dst`)
+    // Resolves typical 1..8 hop cross-divide ridge/tributary slope violations with zero heap ops.
+    let mut latest_in_scratch = false;
+    let mut converged = false;
+
+    for _ in 0..MAX_PARALLEL_PULL_ROUNDS {
+        let changed = if !latest_in_scratch {
+            relax_pull_round(heights, &mut ws.scratch_heights, topology, is_external, tan_view)
+        } else {
+            relax_pull_round(&ws.scratch_heights, heights, topology, is_external, tan_view)
+        };
+
+        if !changed {
+            converged = true;
+            break;
+        }
+        latest_in_scratch = !latest_in_scratch;
+    }
+
+    if latest_in_scratch {
+        heights.copy_from_slice(&ws.scratch_heights);
+    }
+
+    if converged {
+        return;
+    }
+
+    // Phase 2: Active-source CSR upward Dijkstra fallback for multi-hop avalanches (> 8 hops)
+    let is_active_source = |u: usize| -> bool {
+        if u >= topology.node_count() {
+            return false;
+        }
+        let h_u = heights[u];
+        for (v, dist) in topology.neighbors_with_distances(u) {
+            if !is_external[v] && h_u + dist * tan_view.get(v) < heights[v] {
+                return true;
+            }
+        }
+        false
+    };
+
+    ws.heap.clear();
+    if n >= PAR_NODE_THRESHOLD {
+        let active_sources: Vec<usize> = (0..n)
+            .into_par_iter()
+            .filter(|&u| is_active_source(u))
+            .collect();
+        if active_sources.is_empty() {
+            return;
+        }
+        for u in active_sources {
+            ws.heap.push(HeapNode {
+                height: heights[u],
+                index: u,
+            });
+        }
+    } else {
+        for (u, &h_u) in heights.iter().enumerate().take(n) {
+            if is_active_source(u) {
+                ws.heap.push(HeapNode {
+                    height: h_u,
+                    index: u,
+                });
+            }
+        }
+        if ws.heap.is_empty() {
+            return;
+        }
+    }
+
+    ws.finalized.clear();
+    ws.finalized.resize(n, false);
+
+    while let Some(HeapNode {
+        height: h_u,
+        index: u,
+    }) = ws.heap.pop()
+    {
+        if ws.finalized[u] {
             continue;
         }
-        finalized[u] = true;
+        ws.finalized[u] = true;
 
-        let node_u = NodeIndex::new(u);
-        if node_u.index() >= graph.node_count() {
+        if u >= topology.node_count() {
             continue;
         }
 
-        for nb in graph.neighbors(node_u) {
-            let v = nb.index();
-            if finalized[v] || is_external[v] {
+        for (v, dist) in topology.neighbors_with_distances(u) {
+            if ws.finalized[v] || is_external[v] {
                 continue;
             }
 
-            let dist = points[u].distance(&points[v]);
-            let allowed = h_u + dist * tan_limits[v];
+            let allowed = h_u + dist * tan_view.get(v);
             if allowed < heights[v] {
                 heights[v] = allowed;
-                heap.push(HeapNode {
+                ws.heap.push(HeapNode {
                     height: allowed,
                     index: v,
                 });
@@ -218,23 +372,81 @@ pub fn apply_thermal_slope_limit(
     }
 }
 
+fn relax_pull_round(
+    src: &[f64],
+    dst: &mut [f64],
+    topology: &MeshTopology,
+    is_external: &[bool],
+    tan_view: TanLimitView<'_>,
+) -> bool {
+    let n = src.len();
+    let topo_nodes = topology.node_count();
+
+    if n >= PAR_NODE_THRESHOLD {
+        let any_changed = AtomicBool::new(false);
+        dst.par_iter_mut().enumerate().for_each(|(v, out)| {
+            let cur = src[v];
+            if is_external[v] || v >= topo_nodes {
+                *out = cur;
+                return;
+            }
+            let tan_v = tan_view.get(v);
+            let mut best = cur;
+            for (u, dist) in topology.neighbors_with_distances(v) {
+                let allowed = src[u] + dist * tan_v;
+                if allowed < best {
+                    best = allowed;
+                }
+            }
+            *out = best;
+            if best < cur {
+                any_changed.store(true, AtomicOrdering::Relaxed);
+            }
+        });
+        any_changed.load(AtomicOrdering::Relaxed)
+    } else {
+        let mut any_changed = false;
+        for (v, out) in dst.iter_mut().enumerate() {
+            let cur = src[v];
+            if is_external[v] || v >= topo_nodes {
+                *out = cur;
+                continue;
+            }
+            let tan_v = tan_view.get(v);
+            let mut best = cur;
+            for (u, dist) in topology.neighbors_with_distances(v) {
+                let allowed = src[u] + dist * tan_v;
+                if allowed < best {
+                    best = allowed;
+                }
+            }
+            *out = best;
+            if best < cur {
+                any_changed = true;
+            }
+        }
+        any_changed
+    }
+}
+
 pub struct ThermalErosion {
     points: Vec<Vec2>,
     heights: Vec<f64>,
     graph: FlowGraph,
     mode: ThermalSlopeMode,
+    ws: ThermalWorkspace,
 }
 
 impl ThermalErosion {
     pub fn new(points: Vec<Vec2>, heights: Vec<f64>, graph: FlowGraph, talus_slope: f64) -> Self {
-        Self {
+        Self::with_mode(
             points,
             heights,
             graph,
-            mode: ThermalSlopeMode::UniformSlope {
+            ThermalSlopeMode::UniformSlope {
                 max_slope: talus_slope,
             },
-        }
+        )
     }
 
     pub fn with_mode(
@@ -243,21 +455,24 @@ impl ThermalErosion {
         graph: FlowGraph,
         mode: ThermalSlopeMode,
     ) -> Self {
+        let n = points.len();
         Self {
             points,
             heights,
             graph,
             mode,
+            ws: ThermalWorkspace::with_capacity(n),
         }
     }
 
     pub fn update(&mut self) {
-        apply_thermal_slope_limit(
+        apply_thermal_slope_limit_csr(
             &self.points,
             &mut self.heights,
-            self.graph.get_graph(),
+            self.graph.topology(),
             &self.graph.is_external,
             &self.mode,
+            &mut self.ws,
         );
     }
 

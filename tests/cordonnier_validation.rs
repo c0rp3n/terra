@@ -441,3 +441,259 @@ fn erosion_without_uplift_and_section_6_2_rasterizers_produce_valid_outputs() {
     assert_eq!(bmp.samples_per_pixel(), 3);
     assert!(bmp.raster().iter().any(|&px| px > 0));
 }
+
+#[test]
+fn parallel_thread_pool_determinism_across_thread_counts() {
+    use terra::{SmoothUplift, TerrainColorStyle};
+
+    // Enclosed graben uplift map with interior lakes (exercises parallel lake pass map-reduce)
+    let mut graben_map = vec![0.0; 128 * 128];
+    for y in 0..128 {
+        let ny = y as f64 / 127.0;
+        for x in 0..128 {
+            let nx = x as f64 / 127.0;
+            let dx = nx - 0.5;
+            let dy = ny - 0.5;
+            let r = (dx * dx + dy * dy).sqrt();
+            graben_map[y * 128 + x] = if (0.18..=0.38).contains(&r) {
+                5.5e-4
+            } else if r < 0.18 {
+                0.2e-4
+            } else {
+                0.8e-4
+            };
+        }
+    }
+    let graben_uplift = CustomUplift::new(128, 128, graben_map);
+
+    // min_distance = 620 m on 50x50 km^2 -> ~4,400 nodes (> PAR_NODE_THRESHOLD & PAR_TREE_THRESHOLD)
+    // and ~13,000 undirected edges (> PAR_EDGE_CHUNK = 4,096).
+    let complex_cfg = TerrainConfig {
+        domain_width: 50_000.0,
+        domain_height: 50_000.0,
+        min_distance: 620.0,
+        uplift_map_size: (128, 128),
+        max_iterations: 35,
+        enable_lake_overflow: true,
+        initial_heights: InitialHeights::Fractal {
+            amplitude: 140.0,
+            frequency: 1.0 / 6_000.0,
+            octaves: 4,
+            persistence: 0.55,
+        },
+        thermal_mode: ThermalSlopeMode::Noise3D {
+            min_angle_deg: 8.0,
+            max_angle_deg: 52.0,
+            frequency: 1.0 / 3_500.0,
+            octaves: 4,
+            persistence: 0.75,
+            seed: 9001,
+        },
+        ..TerrainConfig::default()
+    };
+
+    // Skewed single-slope continent (exercises deep large trunk subtrees & 1-child chain fast-forward)
+    let skewed_cfg = TerrainConfig {
+        domain_width: 50_000.0,
+        domain_height: 50_000.0,
+        min_distance: 650.0,
+        max_iterations: 40,
+        ..TerrainConfig::default()
+    };
+    let smooth_uplift = SmoothUplift::new(5.0e-4, 1);
+
+    let render_cfg = RenderConfig {
+        style: TerrainColorStyle::AlpineHypsometric,
+        show_lakes: true,
+        show_rivers: true,
+        ..RenderConfig::default()
+    };
+
+    let run_pipeline = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("Failed to build Rayon test thread pool");
+
+        pool.install(|| {
+            let gen = TerrainGenerator::new(2016);
+            let out_complex = gen.simulate(&complex_cfg, &graben_uplift);
+            let out_skewed = gen.simulate(&skewed_cfg, &smooth_uplift);
+
+            // 256x256 = 65,536 pixels (> PAR_PIXEL_THRESHOLD = 4,096 and > BAND_ROWS = 32)
+            let dem_bary = rasterize_barycentric(
+                &out_complex.points,
+                &out_complex.triangles,
+                &out_complex.heights,
+                out_complex.domain_width,
+                out_complex.domain_height,
+                256,
+                256,
+            );
+            let dem_gauss = rasterize_gaussian(
+                &out_complex.points,
+                &out_complex.heights,
+                550.0,
+                out_complex.domain_width,
+                out_complex.domain_height,
+                256,
+                256,
+            );
+            let bmp = render_shaded_terrain(&out_complex, &dem_bary, 256, 256, &render_cfg);
+
+            (out_complex, out_skewed, dem_bary, dem_gauss, bmp)
+        })
+    };
+
+    let (ref_complex, ref_skewed, ref_bary, ref_gauss, ref_bmp) = run_pipeline(1);
+    assert!(
+        ref_complex.points.len() > 4_000,
+        "Expected > 4,000 nodes so all parallel code paths execute, got {}",
+        ref_complex.points.len()
+    );
+
+    for threads in [2, 4, 8] {
+        let (c_out, s_out, bary, gauss, bmp) = run_pipeline(threads);
+
+        assert_eq!(c_out.flow, ref_complex.flow, "flow mismatch at threads={threads}");
+        assert_eq!(
+            c_out.base_flow, ref_complex.base_flow,
+            "base_flow mismatch at threads={threads}"
+        );
+        for i in 0..ref_complex.heights.len() {
+            assert_eq!(
+                c_out.heights[i].to_bits(),
+                ref_complex.heights[i].to_bits(),
+                "heights[{i}] bit mismatch at threads={threads}: {} vs {}",
+                c_out.heights[i],
+                ref_complex.heights[i]
+            );
+            assert_eq!(
+                c_out.drainage_areas[i].to_bits(),
+                ref_complex.drainage_areas[i].to_bits(),
+                "drainage_areas[{i}] bit mismatch at threads={threads}"
+            );
+            assert_eq!(
+                c_out.cell_areas[i].to_bits(),
+                ref_complex.cell_areas[i].to_bits(),
+                "cell_areas[{i}] bit mismatch at threads={threads}"
+            );
+            assert_eq!(
+                c_out.lake_water_level[i].to_bits(),
+                ref_complex.lake_water_level[i].to_bits(),
+                "lake_water_level[{i}] bit mismatch at threads={threads}"
+            );
+        }
+
+        for (step, (st_a, st_b)) in ref_complex
+            .history
+            .iter()
+            .zip(c_out.history.iter())
+            .enumerate()
+        {
+            assert_eq!(st_a.max_dh.to_bits(), st_b.max_dh.to_bits(), "step {step} max_dh");
+            assert_eq!(st_a.mean_dh.to_bits(), st_b.mean_dh.to_bits(), "step {step} mean_dh");
+            assert_eq!(
+                st_a.max_height.to_bits(),
+                st_b.max_height.to_bits(),
+                "step {step} max_height"
+            );
+            assert_eq!(st_a.receiver_changes, st_b.receiver_changes);
+            assert_eq!(st_a.lake_count, st_b.lake_count);
+        }
+
+        assert_eq!(s_out.flow, ref_skewed.flow, "skewed flow mismatch at threads={threads}");
+        for i in 0..ref_skewed.heights.len() {
+            assert_eq!(
+                s_out.heights[i].to_bits(),
+                ref_skewed.heights[i].to_bits(),
+                "skewed heights[{i}] bit mismatch at threads={threads}"
+            );
+            assert_eq!(
+                s_out.drainage_areas[i].to_bits(),
+                ref_skewed.drainage_areas[i].to_bits(),
+                "skewed drainage_areas[{i}] bit mismatch at threads={threads}"
+            );
+        }
+
+        for px in 0..ref_bary.len() {
+            assert_eq!(
+                bary[px].to_bits(),
+                ref_bary[px].to_bits(),
+                "barycentric DEM pixel {px} mismatch at threads={threads}"
+            );
+            assert_eq!(
+                gauss[px].to_bits(),
+                ref_gauss[px].to_bits(),
+                "gaussian DEM pixel {px} mismatch at threads={threads}"
+            );
+        }
+        assert_eq!(
+            bmp.raster(),
+            ref_bmp.raster(),
+            "rendered shaded bitmap mismatch at threads={threads}"
+        );
+    }
+}
+
+#[test]
+fn long_chain_thermal_avalanche_exceeding_pull_rounds_enforces_exact_envelope() {
+    use terra::delaunay::triangulate;
+    use terra::{Rect, ThermalErosion, Vec2};
+
+    // 45x40 regular mesh = 1,800 nodes (> PAR_NODE_THRESHOLD = 1,024) with 44 horizontal hops
+    // (> MAX_PARALLEL_PULL_ROUNDS = 8), exercising Phase 1 pull rounds + Phase 2 active-source Dijkstra.
+    let nx = 45usize;
+    let ny = 40usize;
+    let spacing = 100.0;
+    let mut pts = Vec::with_capacity(nx * ny);
+    let mut ext = Vec::with_capacity(nx * ny);
+    let mut heights = Vec::with_capacity(nx * ny);
+
+    for gy in 0..ny {
+        for gx in 0..nx {
+            pts.push(Vec2::new(gx as f64 * spacing, gy as f64 * spacing));
+            let is_west_sea = gx == 0;
+            ext.push(is_west_sea);
+            heights.push(if is_west_sea { 0.0 } else { 15_000.0 });
+        }
+    }
+
+    let tris = triangulate(&pts);
+    let bounds = Rect::new(
+        0.0,
+        0.0,
+        (nx - 1) as f64 * spacing,
+        (ny - 1) as f64 * spacing,
+    );
+    let fg = FlowGraph::from_mesh(&pts, &tris, heights.clone(), bounds, Some(ext));
+    let tan_30 = 30.0f64.to_radians().tan();
+
+    let mut thermal = ThermalErosion::new(pts.clone(), heights, fg, tan_30);
+    thermal.update();
+    let solved = thermal.heights();
+
+    let (graph, _) = FlowGraph::build_graph_and_boundary(pts.len(), &tris);
+    for edge in graph.edge_references() {
+        let u = edge.source().index();
+        let v = edge.target().index();
+        let dist = pts[u].distance(&pts[v]);
+        let slope = (solved[u] - solved[v]).abs() / dist;
+        assert!(
+            slope <= tan_30 + 1e-9,
+            "Long-chain thermal limit violated on ({u}, {v}): slope={slope}, limit={tan_30}"
+        );
+    }
+
+    // Along horizontal grid edges of length `spacing`, exact Lipschitz ceiling is gx * spacing * tan(30°)
+    for gy in 0..ny {
+        for gx in 0..nx {
+            let expected = (gx as f64) * spacing * tan_30;
+            let actual = solved[gy * nx + gx];
+            assert!(
+                (actual - expected).abs() < 1e-7,
+                "Node ({gx}, {gy}) expected exact ramp height {expected}, got {actual}"
+            );
+        }
+    }
+}

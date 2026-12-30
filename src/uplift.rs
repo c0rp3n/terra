@@ -1,4 +1,7 @@
 use crate::noise::SdNoise;
+use rayon::prelude::*;
+
+const PAR_UPLIFT_PIXELS: usize = 4096;
 
 /// Uplift pattern trait - generates a 2D grid of tectonic uplift rates `U(x, y)` (`m / year`).
 pub trait Uplift {
@@ -113,19 +116,31 @@ impl NoiseUplift {
 
 impl Uplift for NoiseUplift {
     fn generate(&self, width: usize, height: usize) -> Vec<f64> {
+        let total = width * height;
+        if width == 0 || height == 0 {
+            return Vec::new();
+        }
         let noise = SdNoise::new(self.seed);
-        let mut map = Vec::with_capacity(width * height);
-        for y in 0..height {
-            for x in 0..width {
-                let n = noise.fbm2d(
-                    x as f64 * self.noise_scale,
-                    y as f64 * self.noise_scale,
-                    4,
-                    2.0,
-                    0.5,
-                );
+        let rate = self.rate;
+        let scale = self.noise_scale;
+
+        let mut map = vec![0.0; total];
+        let fill_row = |y: usize, row: &mut [f64]| {
+            let yf = y as f64 * scale;
+            for (x, cell) in row.iter_mut().enumerate() {
+                let n = noise.fbm2d(x as f64 * scale, yf, 4, 2.0, 0.5);
                 let factor = (0.5 + 0.65 * n).clamp(0.0, 1.0);
-                map.push(self.rate * factor);
+                *cell = rate * factor;
+            }
+        };
+
+        if total >= PAR_UPLIFT_PIXELS {
+            map.par_chunks_mut(width)
+                .enumerate()
+                .for_each(|(y, row)| fill_row(y, row));
+        } else {
+            for (y, row) in map.chunks_mut(width).enumerate() {
+                fill_row(y, row);
             }
         }
         map
@@ -178,25 +193,37 @@ impl DiscUplift {
 
 impl Uplift for DiscUplift {
     fn generate(&self, width: usize, height: usize) -> Vec<f64> {
-        let mut map = Vec::with_capacity(width * height);
-        for y in 0..height {
-            for x in 0..width {
+        let total = width * height;
+        if width == 0 || height == 0 {
+            return Vec::new();
+        }
+        let mut map = vec![0.0; total];
+        let fill_row = |y: usize, row: &mut [f64]| {
+            let dy = y as f64 - self.center_y;
+            for (x, cell) in row.iter_mut().enumerate() {
                 let dx = x as f64 - self.center_x;
-                let dy = y as f64 - self.center_y;
                 let dist = (dx * dx + dy * dy).sqrt();
-                if dist < self.radius {
+                *cell = if dist < self.radius {
                     if self.uniform_interior {
-                        map.push(self.rate);
+                        self.rate
                     } else {
                         let factor = 1.0 - (dist / self.radius);
-                        map.push(
-                            self.background_rate
-                                + (self.rate - self.background_rate) * factor * factor,
-                        );
+                        self.background_rate
+                            + (self.rate - self.background_rate) * factor * factor
                     }
                 } else {
-                    map.push(self.background_rate);
-                }
+                    self.background_rate
+                };
+            }
+        };
+
+        if total >= PAR_UPLIFT_PIXELS {
+            map.par_chunks_mut(width)
+                .enumerate()
+                .for_each(|(y, row)| fill_row(y, row));
+        } else {
+            for (y, row) in map.chunks_mut(width).enumerate() {
+                fill_row(y, row);
             }
         }
         map
@@ -218,17 +245,31 @@ impl SmoothUplift {
 
 impl Uplift for SmoothUplift {
     fn generate(&self, width: usize, height: usize) -> Vec<f64> {
-        let mut map = Vec::with_capacity(width * height);
+        let total = width * height;
+        if width == 0 || height == 0 {
+            return Vec::new();
+        }
         let denom_x = (width.saturating_sub(1).max(1)) as f64;
         let denom_y = (height.saturating_sub(1).max(1)) as f64;
-        for y in 0..height {
-            for x in 0..width {
-                let factor = if self.axis == 0 {
-                    x as f64 / denom_x
-                } else {
-                    y as f64 / denom_y
-                };
-                map.push(self.rate * factor);
+        let mut map = vec![0.0; total];
+        let fill_row = |y: usize, row: &mut [f64]| {
+            if self.axis == 0 {
+                for (x, cell) in row.iter_mut().enumerate() {
+                    *cell = self.rate * (x as f64 / denom_x);
+                }
+            } else {
+                let val = self.rate * (y as f64 / denom_y);
+                row.fill(val);
+            }
+        };
+
+        if total >= PAR_UPLIFT_PIXELS {
+            map.par_chunks_mut(width)
+                .enumerate()
+                .for_each(|(y, row)| fill_row(y, row));
+        } else {
+            for (y, row) in map.chunks_mut(width).enumerate() {
+                fill_row(y, row);
             }
         }
         map
@@ -255,13 +296,16 @@ impl PiecewiseUplift {
 
 impl Uplift for PiecewiseUplift {
     fn generate(&self, width: usize, height: usize) -> Vec<f64> {
-        let mut map = Vec::with_capacity(width * height);
+        let total = width * height;
+        if width == 0 || height == 0 {
+            return Vec::new();
+        }
         let denom_x = (width.saturating_sub(1).max(1)) as f64;
         let denom_y = (height.saturating_sub(1).max(1)) as f64;
         let b_count = self.bands as f64;
-
-        for y in 0..height {
-            for x in 0..width {
+        let mut map = vec![0.0; total];
+        let fill_row = |y: usize, row: &mut [f64]| {
+            for (x, cell) in row.iter_mut().enumerate() {
                 let coord = if self.axis == 0 {
                     x as f64 / denom_x
                 } else {
@@ -270,7 +314,17 @@ impl Uplift for PiecewiseUplift {
                 // Equal-width bands spanning (1/bands) ..= 1.0 (or 0 ..= 1 when bands > 1)
                 let idx = (coord * b_count).floor().clamp(0.0, b_count - 1.0);
                 let factor = (idx + 1.0) / b_count;
-                map.push(self.rate * factor);
+                *cell = self.rate * factor;
+            }
+        };
+
+        if total >= PAR_UPLIFT_PIXELS {
+            map.par_chunks_mut(width)
+                .enumerate()
+                .for_each(|(y, row)| fill_row(y, row));
+        } else {
+            for (y, row) in map.chunks_mut(width).enumerate() {
+                fill_row(y, row);
             }
         }
         map

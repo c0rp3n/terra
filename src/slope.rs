@@ -1,4 +1,7 @@
 use crate::types::{FlowGraph, Vec2, VecExt, NODE_EXTERNAL, NODE_LAKE};
+use rayon::prelude::*;
+
+const PAR_NODE_THRESHOLD: usize = 1024;
 
 pub struct Slope {
     pub slopes: Vec<f64>,
@@ -16,17 +19,29 @@ impl Slope {
             self.slopes.resize(points.len(), 0.0);
         }
 
-        for (i, &flow_idx) in flow.flow.iter().enumerate() {
+        let eval_slope = |i: usize| -> f64 {
+            let flow_idx = flow.flow[i];
             if flow_idx == NODE_LAKE || flow_idx == NODE_EXTERNAL {
-                self.slopes[i] = 0.0;
+                0.0
             } else {
                 let dh = heights[i] - heights[flow_idx];
                 let dist = points[i].distance(&points[flow_idx]);
-                self.slopes[i] = if dist > 1e-12 && dh > 0.0 {
+                if dist > 1e-12 && dh > 0.0 {
                     dh / dist
                 } else {
                     0.0
-                };
+                }
+            }
+        };
+
+        if points.len() >= PAR_NODE_THRESHOLD {
+            self.slopes
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(i, out)| *out = eval_slope(i));
+        } else {
+            for (i, out) in self.slopes.iter_mut().enumerate() {
+                *out = eval_slope(i);
             }
         }
     }

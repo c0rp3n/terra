@@ -1,12 +1,17 @@
-use super::{Rect, Triangle, UndirectedGraph, Vec2};
-use crate::voronoi::compute_clipped_voronoi_areas;
+use super::{MeshTopology, Rect, Triangle, UndirectedGraph, Vec2};
+use crate::voronoi::compute_clipped_voronoi_areas_csr;
 use petgraph::graph::NodeIndex;
-use petgraph::visit::EdgeRef;
+use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 pub const NODE_LAKE: usize = usize::MAX - 1;
 pub const NODE_EXTERNAL: usize = usize::MAX;
+
+const PAR_NODE_THRESHOLD: usize = 1024;
+const PAR_EDGE_CHUNK: usize = 4096;
+pub(crate) const PAR_TREE_THRESHOLD: usize = 512;
 
 /// Local stream routing rule when constructing the initial stream tree `T` (Sec. 4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +73,57 @@ impl Ord for CandidatePass {
     }
 }
 
+/// Borrowed view of the modified stream forest `T_tilde` laid out in contiguous DFS pre-order,
+/// enabling lock-free parallel divide-and-conquer bottom-up and top-down tree solvers.
+pub(crate) struct TreeLayoutRef<'a> {
+    pub preorder: &'a [usize],
+    pub pos_in_order: &'a [usize],
+    pub subtree_len: &'a [usize],
+    pub child_offsets: &'a [usize],
+    pub children: &'a [usize],
+    pub roots: &'a [usize],
+}
+
+struct FlowWorkspace {
+    prev_flow: Vec<usize>,
+    basin_roots: Vec<usize>,
+    basin_is_external: Vec<bool>,
+    atomic_basin_id: Vec<AtomicUsize>,
+    child_counts: Vec<usize>,
+    child_offsets: Vec<usize>,
+    children: Vec<usize>,
+    write_cursor: Vec<usize>,
+    roots: Vec<usize>,
+    pos_in_order: Vec<usize>,
+    subtree_len: Vec<usize>,
+    dfs_stack: Vec<(usize, usize)>,
+    drainage_preorder: Vec<f64>,
+}
+
+impl FlowWorkspace {
+    fn new(n: usize) -> Self {
+        let mut atomic_basin_id = Vec::with_capacity(n);
+        for _ in 0..n {
+            atomic_basin_id.push(AtomicUsize::new(usize::MAX));
+        }
+        Self {
+            prev_flow: vec![NODE_LAKE; n],
+            basin_roots: Vec::new(),
+            basin_is_external: Vec::new(),
+            atomic_basin_id,
+            child_counts: vec![0; n],
+            child_offsets: vec![0; n + 1],
+            children: Vec::with_capacity(n),
+            write_cursor: vec![0; n],
+            roots: Vec::new(),
+            pos_in_order: vec![0; n],
+            subtree_len: vec![1; n],
+            dfs_stack: Vec::with_capacity(256),
+            drainage_preorder: vec![0.0; n],
+        }
+    }
+}
+
 pub struct FlowGraph {
     /// Modified stream tree `T_tilde` receiver per node (`NODE_EXTERNAL` at river mouths).
     pub flow: Vec<usize>,
@@ -81,7 +137,7 @@ pub struct FlowGraph {
     pub drainage_areas: Vec<f64>,
     /// Leaves-to-roots topological order over `T_tilde`.
     pub sorted_nodes: Vec<usize>,
-    /// Roots-to-leaves BFS order `P` over `T_tilde` (used by the `O(N)` implicit solver).
+    /// Roots-to-leaves topological (DFS pre-order) order `P` over `T_tilde`.
     pub root_to_leaf_order: Vec<usize>,
     /// Boundary / river-mouth marker (`true` => fixed sea-level outflow).
     pub is_external: Vec<bool>,
@@ -96,8 +152,10 @@ pub struct FlowGraph {
     /// Routing strategy for building `T`.
     pub routing: FlowRouting,
     graph: UndirectedGraph,
+    topology: MeshTopology,
     heights: Vec<f64>,
     points: Vec<f64>,
+    ws: FlowWorkspace,
 }
 
 impl FlowGraph {
@@ -131,6 +189,33 @@ impl FlowGraph {
         routing: FlowRouting,
     ) -> Self {
         assert_eq!(points.len(), node_count * 2);
+        let topology = MeshTopology::from_graph_flat_points(node_count, &graph, &points);
+        Self::with_topology_and_metadata(
+            node_count,
+            graph,
+            topology,
+            points,
+            heights,
+            cell_areas,
+            is_external,
+            enable_lake_overflow,
+            routing,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_topology_and_metadata(
+        node_count: usize,
+        graph: UndirectedGraph,
+        topology: MeshTopology,
+        points: Vec<f64>,
+        heights: Vec<f64>,
+        cell_areas: Vec<f64>,
+        is_external: Vec<bool>,
+        enable_lake_overflow: bool,
+        routing: FlowRouting,
+    ) -> Self {
+        assert_eq!(points.len(), node_count * 2);
         assert_eq!(heights.len(), node_count);
         assert_eq!(cell_areas.len(), node_count);
         assert_eq!(is_external.len(), node_count);
@@ -155,8 +240,10 @@ impl FlowGraph {
             enable_lake_overflow,
             routing,
             graph,
+            topology,
             heights,
             points,
+            ws: FlowWorkspace::new(node_count),
         }
     }
 
@@ -166,35 +253,40 @@ impl FlowGraph {
         node_count: usize,
         triangles: &[Triangle],
     ) -> (UndirectedGraph, Vec<bool>) {
-        let mut graph = UndirectedGraph::new_undirected();
+        let mut graph = UndirectedGraph::with_capacity(node_count, triangles.len() * 2);
         for _ in 0..node_count {
             graph.add_node(());
         }
 
-        let mut edge_counts: HashMap<(usize, usize), u8> =
-            HashMap::with_capacity(triangles.len() * 2);
-
+        let mut raw_edges: Vec<(usize, usize)> = Vec::with_capacity(triangles.len() * 3);
         for t in triangles {
             for (a, b) in [(t.v0, t.v1), (t.v1, t.v2), (t.v2, t.v0)] {
-                if a == b {
-                    continue;
+                if a != b {
+                    raw_edges.push(if a < b { (a, b) } else { (b, a) });
                 }
-                let key = if a < b { (a, b) } else { (b, a) };
-                let count = edge_counts.entry(key).or_insert(0);
-                *count = count.saturating_add(1);
             }
         }
 
-        let mut sorted_edges: Vec<((usize, usize), u8)> = edge_counts.into_iter().collect();
-        sorted_edges.sort_unstable_by_key(|&(k, _)| k);
+        if raw_edges.len() >= PAR_EDGE_CHUNK {
+            raw_edges.par_sort_unstable();
+        } else {
+            raw_edges.sort_unstable();
+        }
 
         let mut hull_boundary = vec![false; node_count];
-        for ((a, b), count) in sorted_edges {
-            graph.add_edge(NodeIndex::new(a), NodeIndex::new(b), ());
-            if count < 2 {
-                hull_boundary[a] = true;
-                hull_boundary[b] = true;
+        let mut idx = 0;
+        while idx < raw_edges.len() {
+            let edge = raw_edges[idx];
+            let mut count = 1usize;
+            while idx + count < raw_edges.len() && raw_edges[idx + count] == edge {
+                count += 1;
             }
+            graph.add_edge(NodeIndex::new(edge.0), NodeIndex::new(edge.1), ());
+            if count < 2 {
+                hull_boundary[edge.0] = true;
+                hull_boundary[edge.1] = true;
+            }
+            idx += count;
         }
 
         (graph, hull_boundary)
@@ -223,16 +315,18 @@ impl FlowGraph {
             None => detected_boundary,
         };
 
-        let cell_areas = compute_clipped_voronoi_areas(points, &graph, bounds);
         let mut flat_points = Vec::with_capacity(n * 2);
         for p in points {
             flat_points.push(p[0]);
             flat_points.push(p[1]);
         }
+        let topology = MeshTopology::from_graph_flat_points(n, &graph, &flat_points);
+        let cell_areas = compute_clipped_voronoi_areas_csr(points, &topology, bounds);
 
-        Self::with_metadata(
+        Self::with_topology_and_metadata(
             n,
             graph,
+            topology,
             flat_points,
             heights,
             cell_areas,
@@ -244,7 +338,7 @@ impl FlowGraph {
 
     /// Recompute stream trees `T`, lake overflow `T_tilde` (`O(N + M log M)`), and drainage areas `A_k` (`O(N)`).
     pub fn update(&mut self) {
-        let prev_flow = self.flow.clone();
+        self.ws.prev_flow.copy_from_slice(&self.flow);
 
         // Step 1 (Sec. 4.2): Extract initial stream tree forest T
         self.compute_stream_trees();
@@ -254,51 +348,52 @@ impl FlowGraph {
         self.resolve_lake_overflow();
 
         // Track topological changes in T_tilde (Sec. 5 convergence metric)
-        self.receiver_changes = self
-            .flow
-            .iter()
-            .zip(prev_flow.iter())
-            .filter(|(&a, &b)| a != b)
-            .count();
+        self.receiver_changes = if self.flow.len() >= PAR_NODE_THRESHOLD {
+            self.flow
+                .par_iter()
+                .zip(self.ws.prev_flow.par_iter())
+                .filter(|(&a, &b)| a != b)
+                .count()
+        } else {
+            self.flow
+                .iter()
+                .zip(self.ws.prev_flow.iter())
+                .filter(|(&a, &b)| a != b)
+                .count()
+        };
 
-        // Step 3 (Sec. 5): BFS root-to-leaf order P and reverse drainage area sum
+        // Step 3 (Sec. 5): DFS pre-order tree layout P and parallel subtree drainage area sum
         self.compute_drainage_areas();
     }
 
     fn compute_stream_trees(&mut self) {
         self.lakes.clear();
         let n = self.base_flow.len();
+        let is_external = &self.is_external;
+        let heights = &self.heights;
+        let topology = &self.topology;
+        let routing = self.routing;
 
-        for i in 0..n {
-            if self.is_external[i] {
-                self.base_flow[i] = NODE_EXTERNAL;
-                continue;
+        let pick_receiver = |i: usize| -> usize {
+            if is_external[i] {
+                return NODE_EXTERNAL;
             }
 
-            let node = NodeIndex::new(i);
+            let h_i = heights[i];
             let mut best = NODE_LAKE;
             let mut best_primary = f64::NEG_INFINITY;
             let mut best_secondary = f64::NEG_INFINITY;
 
-            for nb in self.graph.neighbors(node) {
-                let j = nb.index();
-                if j == i {
-                    continue;
-                }
-
-                let dh = self.heights[i] - self.heights[j];
-                if dh <= 0.0 {
-                    continue;
-                }
-                let dist = self.distance(i, j);
-                if dist < 1e-12 {
+            for (j, dist) in topology.neighbors_with_distances(i) {
+                let dh = h_i - heights[j];
+                if dh <= 0.0 || dist < 1e-12 {
                     continue;
                 }
                 let slope = dh / dist;
 
-                let (primary, secondary) = match self.routing {
-                    FlowRouting::SteepestDescent => (slope, -self.heights[j]),
-                    FlowRouting::LowestNeighbor => (-self.heights[j], slope),
+                let (primary, secondary) = match routing {
+                    FlowRouting::SteepestDescent => (slope, -heights[j]),
+                    FlowRouting::LowestNeighbor => (-heights[j], slope),
                 };
 
                 let is_better = match primary.total_cmp(&best_primary) {
@@ -318,8 +413,22 @@ impl FlowGraph {
                 }
             }
 
-            self.base_flow[i] = best;
-            if best == NODE_LAKE {
+            best
+        };
+
+        if n >= PAR_NODE_THRESHOLD {
+            self.base_flow
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(i, out)| *out = pick_receiver(i));
+        } else {
+            for (i, out) in self.base_flow.iter_mut().enumerate() {
+                *out = pick_receiver(i);
+            }
+        }
+
+        for (i, &target) in self.base_flow.iter().enumerate() {
+            if target == NODE_LAKE {
                 self.lakes.push(i);
             }
         }
@@ -333,87 +442,137 @@ impl FlowGraph {
             return;
         }
 
-        // Assign unique basin IDs from roots of T
-        self.basin_id.fill(usize::MAX);
-        let mut basin_roots: Vec<usize> = Vec::new();
-        let mut basin_is_external: Vec<bool> = Vec::new();
+        // Assign unique basin IDs from roots of T in deterministic node order
+        self.ws.basin_roots.clear();
+        self.ws.basin_is_external.clear();
+        let mut num_external = 0usize;
 
         for i in 0..n {
-            if self.base_flow[i] == NODE_EXTERNAL || self.base_flow[i] == NODE_LAKE {
-                let b = basin_roots.len();
+            let bf = self.base_flow[i];
+            if bf == NODE_EXTERNAL || bf == NODE_LAKE {
+                let b = self.ws.basin_roots.len();
                 self.basin_id[i] = b;
-                basin_roots.push(i);
-                basin_is_external.push(self.base_flow[i] == NODE_EXTERNAL);
+                self.ws.atomic_basin_id[i].store(b, AtomicOrdering::Relaxed);
+                self.ws.basin_roots.push(i);
+                let is_ext = bf == NODE_EXTERNAL;
+                if is_ext {
+                    num_external += 1;
+                }
+                self.ws.basin_is_external.push(is_ext);
+            } else {
+                self.basin_id[i] = usize::MAX;
+                self.ws.atomic_basin_id[i].store(usize::MAX, AtomicOrdering::Relaxed);
             }
         }
 
-        let mut path: Vec<usize> = Vec::new();
-        for start in 0..n {
-            if self.basin_id[start] != usize::MAX {
-                continue;
-            }
-            path.clear();
-            let mut curr = start;
-            while self.basin_id[curr] == usize::MAX {
-                path.push(curr);
-                let next = self.base_flow[curr];
-                debug_assert!(next < n, "Non-root node must point to valid node index");
-                curr = next;
-            }
-            let b = self.basin_id[curr];
-            for &node in &path {
-                self.basin_id[node] = b;
+        if n >= PAR_NODE_THRESHOLD {
+            let base_flow = &self.base_flow;
+            let atomic_basin = &self.ws.atomic_basin_id;
+
+            (0..n).into_par_iter().chunks(512).for_each(|chunk| {
+                let mut path = Vec::with_capacity(64);
+                for start in chunk {
+                    if atomic_basin[start].load(AtomicOrdering::Relaxed) != usize::MAX {
+                        continue;
+                    }
+                    path.clear();
+                    let mut curr = start;
+                    let b = loop {
+                        let id = atomic_basin[curr].load(AtomicOrdering::Relaxed);
+                        if id != usize::MAX {
+                            break id;
+                        }
+                        path.push(curr);
+                        let next = base_flow[curr];
+                        debug_assert!(next < n, "Non-root node must point to valid node index");
+                        curr = next;
+                    };
+                    for &node in &path {
+                        atomic_basin[node].store(b, AtomicOrdering::Relaxed);
+                    }
+                }
+            });
+
+            self.basin_id
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(i, out)| *out = atomic_basin[i].load(AtomicOrdering::Relaxed));
+        } else {
+            let mut path = Vec::with_capacity(64);
+            for start in 0..n {
+                if self.basin_id[start] != usize::MAX {
+                    continue;
+                }
+                path.clear();
+                let mut curr = start;
+                while self.basin_id[curr] == usize::MAX {
+                    path.push(curr);
+                    let next = self.base_flow[curr];
+                    debug_assert!(next < n, "Non-root node must point to valid node index");
+                    curr = next;
+                }
+                let b = self.basin_id[curr];
+                for &node in &path {
+                    self.basin_id[node] = b;
+                }
             }
         }
 
-        let num_basins = basin_roots.len();
-        let num_external = basin_is_external.iter().filter(|&&e| e).count();
+        let num_basins = self.ws.basin_roots.len();
         let num_internal = num_basins - num_external;
 
         if !self.enable_lake_overflow || num_internal == 0 || num_external == 0 {
             return;
         }
 
-        // Build lowest pass map between adjacent basins in O(N)
-        let mut best_passes: HashMap<(usize, usize), PassInfo> = HashMap::new();
-        for edge in self.graph.edge_references() {
-            let u = edge.source().index();
-            let v = edge.target().index();
-            let bu = self.basin_id[u];
-            let bv = self.basin_id[v];
-            if bu == bv {
-                continue;
+        // Build lowest pass map between adjacent basins via parallel edge-chunk map-reduce
+        let edges = self.topology.edges();
+        let basin_id = &self.basin_id;
+        let heights = &self.heights;
+
+        let scan_edge_chunk = |chunk: &[(usize, usize)]| -> HashMap<(usize, usize), PassInfo> {
+            let mut local_passes: HashMap<(usize, usize), PassInfo> = HashMap::new();
+            for &(u, v) in chunk {
+                let bu = basin_id[u];
+                let bv = basin_id[v];
+                if bu == bv {
+                    continue;
+                }
+                let (b0, b1, n0, n1) = if bu < bv {
+                    (bu, bv, u, v)
+                } else {
+                    (bv, bu, v, u)
+                };
+                let pass_height = heights[u].max(heights[v]);
+                merge_pass_entry(
+                    &mut local_passes,
+                    (b0, b1),
+                    PassInfo {
+                        node_in_b0: n0,
+                        node_in_b1: n1,
+                        pass_height,
+                    },
+                );
             }
+            local_passes
+        };
 
-            let (b0, b1, n0, n1) = if bu < bv {
-                (bu, bv, u, v)
-            } else {
-                (bv, bu, v, u)
-            };
-            let pass_height = self.heights[u].max(self.heights[v]);
-
-            best_passes
-                .entry((b0, b1))
-                .and_modify(|existing| {
-                    let replace = match pass_height.total_cmp(&existing.pass_height) {
-                        Ordering::Less => true,
-                        Ordering::Greater => false,
-                        Ordering::Equal => (n0, n1) < (existing.node_in_b0, existing.node_in_b1),
-                    };
-                    if replace {
-                        *existing = PassInfo {
-                            node_in_b0: n0,
-                            node_in_b1: n1,
-                            pass_height,
-                        };
+        let best_passes = if edges.len() >= PAR_EDGE_CHUNK {
+            edges
+                .par_chunks(PAR_EDGE_CHUNK)
+                .map(scan_edge_chunk)
+                .reduce(HashMap::new, |mut acc, mut other| {
+                    if acc.len() < other.len() {
+                        std::mem::swap(&mut acc, &mut other);
                     }
+                    for (key, cand) in other {
+                        merge_pass_entry(&mut acc, key, cand);
+                    }
+                    acc
                 })
-                .or_insert(PassInfo {
-                    node_in_b0: n0,
-                    node_in_b1: n1,
-                    pass_height,
-                });
-        }
+        } else {
+            scan_edge_chunk(edges)
+        };
 
         // Adjacency list in G_L: lake_adj[j] holds candidate arcs flowing FROM neighbor basin i INTO j
         let mut lake_adj: Vec<Vec<LakeArc>> = vec![Vec::new(); num_basins];
@@ -435,13 +594,13 @@ impl FlowGraph {
         let mut basin_water_level = vec![0.0; num_basins];
         let mut heap: BinaryHeap<CandidatePass> = BinaryHeap::new();
 
-        for (b, &is_ext) in basin_is_external.iter().enumerate() {
+        for (b, &is_ext) in self.ws.basin_is_external.iter().enumerate() {
             if is_ext {
                 in_tree[b] = true;
             }
         }
 
-        for (b, &is_ext) in basin_is_external.iter().enumerate() {
+        for (b, &is_ext) in self.ws.basin_is_external.iter().enumerate() {
             if is_ext {
                 for &arc in &lake_adj[b] {
                     if !in_tree[arc.from_basin] {
@@ -464,7 +623,7 @@ impl FlowGraph {
             in_tree[i] = true;
 
             // Connect bottom of lake i (N_i) to pass node belonging to basin j (X_j) (Fig. 7)
-            let lake_bottom = basin_roots[i];
+            let lake_bottom = self.ws.basin_roots[i];
             self.flow[lake_bottom] = cand.target_pass_node;
             basin_water_level[i] = cand.pass_height.max(basin_water_level[cand.to_basin]);
 
@@ -480,10 +639,23 @@ impl FlowGraph {
             }
         }
 
-        for k in 0..n {
-            let b = self.basin_id[k];
-            if !basin_is_external[b] && in_tree[b] {
-                self.lake_water_level[k] = basin_water_level[b];
+        let basin_is_external = &self.ws.basin_is_external;
+        if n >= PAR_NODE_THRESHOLD {
+            self.lake_water_level
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(k, wl)| {
+                    let b = basin_id[k];
+                    if !basin_is_external[b] && in_tree[b] {
+                        *wl = basin_water_level[b];
+                    }
+                });
+        } else {
+            for k in 0..n {
+                let b = basin_id[k];
+                if !basin_is_external[b] && in_tree[b] {
+                    self.lake_water_level[k] = basin_water_level[b];
+                }
             }
         }
     }
@@ -495,11 +667,10 @@ impl FlowGraph {
         (dx * dx + dy * dy).sqrt()
     }
 
-    /// Perform `O(N)` BFS from roots to leaves over `T_tilde` to build `root_to_leaf_order`,
-    /// then accumulate `A_k = a_k + sum_{l in C(k)} A_l` in reverse order (Sec. 5).
+    /// Build contiguous DFS pre-order layout of `T_tilde` (`root_to_leaf_order`) and accumulate
+    /// `A_k = a_k + sum_{l in C(k)} A_l` in `O(N)` via parallel subtree divide-and-conquer (Sec. 5 & [BW13]).
     pub fn compute_drainage_areas(&mut self) {
         let n = self.flow.len();
-        self.drainage_areas.copy_from_slice(&self.cell_areas);
         self.root_to_leaf_order.clear();
         self.sorted_nodes.clear();
 
@@ -507,40 +678,65 @@ impl FlowGraph {
             return;
         }
 
-        // Build CSR children table for `self.flow` in O(N)
-        let mut child_counts = vec![0usize; n];
+        // Build CSR children table for `self.flow` in O(N) reusing workspace buffers
+        self.ws.child_counts.fill(0);
+        self.ws.roots.clear();
+
         for &target in &self.flow {
             if target != NODE_LAKE && target != NODE_EXTERNAL {
-                child_counts[target] += 1;
+                self.ws.child_counts[target] += 1;
             }
         }
 
-        let mut offsets = vec![0usize; n + 1];
+        self.ws.child_offsets[0] = 0;
         for i in 0..n {
-            offsets[i + 1] = offsets[i] + child_counts[i];
+            self.ws.child_offsets[i + 1] = self.ws.child_offsets[i] + self.ws.child_counts[i];
         }
 
-        let total_children = offsets[n];
-        let mut children = vec![0usize; total_children];
-        let mut write_cursor = offsets[..n].to_vec();
+        let total_children = self.ws.child_offsets[n];
+        self.ws.children.resize(total_children, 0);
+        self.ws
+            .write_cursor
+            .copy_from_slice(&self.ws.child_offsets[..n]);
 
         for (node, &target) in self.flow.iter().enumerate() {
             if target == NODE_LAKE || target == NODE_EXTERNAL {
-                self.root_to_leaf_order.push(node);
+                self.ws.roots.push(node);
             } else {
-                let pos = write_cursor[target];
-                children[pos] = node;
-                write_cursor[target] = pos + 1;
+                let pos = self.ws.write_cursor[target];
+                self.ws.children[pos] = node;
+                self.ws.write_cursor[target] = pos + 1;
             }
         }
 
-        // Breadth-first traversal from roots to leaves
-        let mut head = 0;
-        while head < self.root_to_leaf_order.len() {
-            let parent = self.root_to_leaf_order[head];
-            head += 1;
-            for &child in &children[offsets[parent]..offsets[parent + 1]] {
-                self.root_to_leaf_order.push(child);
+        // Iterative DFS pre-order traversal from roots so every tree and tributary subtree
+        // occupies a contiguous slice `[pos_in_order[u] .. pos_in_order[u] + subtree_len[u]]`.
+        self.ws.dfs_stack.clear();
+        for &root in &self.ws.roots {
+            let root_pos = self.root_to_leaf_order.len();
+            self.ws.pos_in_order[root] = root_pos;
+            self.root_to_leaf_order.push(root);
+            self.ws
+                .dfs_stack
+                .push((root, self.ws.child_offsets[root]));
+
+            while let Some((u, next_edge)) = self.ws.dfs_stack.last_mut() {
+                let u_val = *u;
+                let end_edge = self.ws.child_offsets[u_val + 1];
+                if *next_edge < end_edge {
+                    let child = self.ws.children[*next_edge];
+                    *next_edge += 1;
+                    let c_pos = self.root_to_leaf_order.len();
+                    self.ws.pos_in_order[child] = c_pos;
+                    self.root_to_leaf_order.push(child);
+                    self.ws
+                        .dfs_stack
+                        .push((child, self.ws.child_offsets[child]));
+                } else {
+                    self.ws.subtree_len[u_val] =
+                        self.root_to_leaf_order.len() - self.ws.pos_in_order[u_val];
+                    self.ws.dfs_stack.pop();
+                }
             }
         }
 
@@ -550,14 +746,70 @@ impl FlowGraph {
             "Modified stream forest T_tilde must be acyclic and cover all N nodes"
         );
 
-        // Reverse order (leaves to roots) for O(N) drainage area summation
+        // Reverse topological order (leaves to roots)
         self.sorted_nodes.reserve(n);
-        for &node in self.root_to_leaf_order.iter().rev() {
-            self.sorted_nodes.push(node);
-            let target = self.flow[node];
-            if target != NODE_LAKE && target != NODE_EXTERNAL {
-                self.drainage_areas[target] += self.drainage_areas[node];
+        self.sorted_nodes
+            .extend(self.root_to_leaf_order.iter().rev().copied());
+
+        // Initialize pre-order drainage buffer with direct Voronoi cell areas `a_k`
+        let preorder = &self.root_to_leaf_order;
+        let cell_areas = &self.cell_areas;
+        if n >= PAR_NODE_THRESHOLD {
+            self.ws
+                .drainage_preorder
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(pos, out)| *out = cell_areas[preorder[pos]]);
+        } else {
+            for (pos, out) in self.ws.drainage_preorder.iter_mut().enumerate() {
+                *out = cell_areas[preorder[pos]];
             }
+        }
+
+        let layout = TreeLayoutRef {
+            preorder: &self.root_to_leaf_order,
+            pos_in_order: &self.ws.pos_in_order,
+            subtree_len: &self.ws.subtree_len,
+            child_offsets: &self.ws.child_offsets,
+            children: &self.ws.children,
+            roots: &self.ws.roots,
+        };
+
+        accumulate_sibling_subtrees(
+            0,
+            &mut self.ws.drainage_preorder,
+            layout.roots,
+            &layout,
+            &self.flow,
+        );
+
+        // Gather pre-order drainage totals back into node-indexed `self.drainage_areas`
+        let pos_in_order = &self.ws.pos_in_order;
+        let drainage_preorder = &self.ws.drainage_preorder;
+        if n >= PAR_NODE_THRESHOLD {
+            self.drainage_areas
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(node, out)| *out = drainage_preorder[pos_in_order[node]]);
+        } else {
+            for (node, out) in self.drainage_areas.iter_mut().enumerate() {
+                *out = drainage_preorder[pos_in_order[node]];
+            }
+        }
+    }
+
+    pub(crate) fn topology(&self) -> &MeshTopology {
+        &self.topology
+    }
+
+    pub(crate) fn tree_layout(&self) -> TreeLayoutRef<'_> {
+        TreeLayoutRef {
+            preorder: &self.root_to_leaf_order,
+            pos_in_order: &self.ws.pos_in_order,
+            subtree_len: &self.ws.subtree_len,
+            child_offsets: &self.ws.child_offsets,
+            children: &self.ws.children,
+            roots: &self.ws.roots,
         }
     }
 
@@ -578,4 +830,148 @@ impl FlowGraph {
     pub fn heights(&self) -> &[f64] {
         &self.heights
     }
+}
+
+#[inline]
+fn merge_pass_entry(
+    map: &mut HashMap<(usize, usize), PassInfo>,
+    key: (usize, usize),
+    cand: PassInfo,
+) {
+    map.entry(key)
+        .and_modify(|existing| {
+            let replace = match cand.pass_height.total_cmp(&existing.pass_height) {
+                Ordering::Less => true,
+                Ordering::Greater => false,
+                Ordering::Equal => {
+                    (cand.node_in_b0, cand.node_in_b1)
+                        < (existing.node_in_b0, existing.node_in_b1)
+                }
+            };
+            if replace {
+                *existing = cand;
+            }
+        })
+        .or_insert(cand);
+}
+
+/// Partition `siblings` (with total node count `total_len`) into `(left_count, left_nodes)`
+/// balanced around `total_len / 2`. Requires `siblings.len() >= 2`.
+#[inline]
+pub(crate) fn find_balanced_sibling_split(
+    siblings: &[usize],
+    subtree_len: &[usize],
+    total_len: usize,
+) -> (usize, usize) {
+    debug_assert!(siblings.len() >= 2);
+    let half = total_len / 2;
+    let mut best_mid = 1usize;
+    let mut prefix = subtree_len[siblings[0]];
+    let mut best_prefix = prefix;
+    let mut best_diff = prefix.abs_diff(half);
+
+    for (idx, &sib) in siblings
+        .iter()
+        .enumerate()
+        .take(siblings.len() - 1)
+        .skip(1)
+    {
+        prefix += subtree_len[sib];
+        let diff = prefix.abs_diff(half);
+        if diff < best_diff {
+            best_diff = diff;
+            best_mid = idx + 1;
+            best_prefix = prefix;
+        }
+        if prefix >= half {
+            break;
+        }
+    }
+
+    (best_mid, best_prefix)
+}
+
+fn accumulate_sibling_subtrees(
+    start_pos: usize,
+    slice: &mut [f64],
+    siblings: &[usize],
+    layout: &TreeLayoutRef<'_>,
+    flow: &[usize],
+) {
+    if siblings.is_empty() || slice.len() <= 1 {
+        return;
+    }
+
+    if slice.len() <= PAR_TREE_THRESHOLD {
+        for &s in siblings {
+            let s_offset = layout.pos_in_order[s] - start_pos;
+            let s_len = layout.subtree_len[s];
+            let sub = &mut slice[s_offset..s_offset + s_len];
+            let sub_global_start = start_pos + s_offset;
+            for local_idx in (1..s_len).rev() {
+                let node = layout.preorder[sub_global_start + local_idx];
+                let parent = flow[node];
+                let parent_local = layout.pos_in_order[parent] - sub_global_start;
+                sub[parent_local] += sub[local_idx];
+            }
+        }
+        return;
+    }
+
+    if siblings.len() == 1 {
+        let mut curr = siblings[0];
+        let mut chain_len = 0usize;
+        loop {
+            let c_start = layout.child_offsets[curr];
+            let c_end = layout.child_offsets[curr + 1];
+            if c_end - c_start == 1 && (slice.len() - (chain_len + 1)) > PAR_TREE_THRESHOLD {
+                chain_len += 1;
+                curr = layout.children[c_start];
+            } else {
+                break;
+            }
+        }
+
+        let c_start = layout.child_offsets[curr];
+        let c_end = layout.child_offsets[curr + 1];
+        let curr_children = &layout.children[c_start..c_end];
+
+        if !curr_children.is_empty() {
+            accumulate_sibling_subtrees(
+                start_pos + chain_len + 1,
+                &mut slice[chain_len + 1..],
+                curr_children,
+                layout,
+                flow,
+            );
+            let mut acc = slice[chain_len];
+            for &c in curr_children.iter().rev() {
+                acc += slice[layout.pos_in_order[c] - start_pos];
+            }
+            slice[chain_len] = acc;
+        }
+
+        for idx in (0..chain_len).rev() {
+            slice[idx] += slice[idx + 1];
+        }
+        return;
+    }
+
+    let (mid, left_nodes) =
+        find_balanced_sibling_split(siblings, layout.subtree_len, slice.len());
+    let (left_slice, right_slice) = slice.split_at_mut(left_nodes);
+    let (left_sibs, right_sibs) = siblings.split_at(mid);
+
+    rayon::join(
+        || accumulate_sibling_subtrees(start_pos, left_slice, left_sibs, layout, flow),
+        || {
+            accumulate_sibling_subtrees(
+                start_pos + left_nodes,
+                right_slice,
+                right_sibs,
+                layout,
+                flow,
+            )
+        },
+    );
 }

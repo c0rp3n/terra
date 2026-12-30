@@ -169,12 +169,8 @@ impl PoissonDiscSampler {
 
     fn point_too_close(&self, p: &Vec2) -> bool {
         let min_dist_squared = self.min_distance * self.min_distance;
-        for n in self.hash_grid.get_neighbours(p, 2) {
-            if p.distance_squared(&self.points[n]) < min_dist_squared {
-                return true;
-            }
-        }
-        false
+        self.hash_grid
+            .any_neighbour(p, 2, |n| p.distance_squared(&self.points[n]) < min_dist_squared)
     }
 }
 

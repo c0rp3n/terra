@@ -1,5 +1,9 @@
 use crate::terrain_generator::TerrainOutput;
 use crate::types::{Bitmap, Triangle, Vec2, VecExt, NODE_EXTERNAL, NODE_LAKE};
+use rayon::prelude::*;
+
+const PAR_PIXEL_THRESHOLD: usize = 4096;
+const BAND_ROWS: usize = 32;
 
 pub fn raster(
     x: usize,
@@ -12,15 +16,22 @@ pub fn raster(
     let diff = (max - min).abs().max(1e-12);
     let mut raster = vec![0u8; data.len() * 3];
 
-    for (i, &h) in data.iter().enumerate() {
+    let map_pixel = |(px_rgb, &h): (&mut [u8], &f64)| {
         let ci = (((h - min) / diff) * 255.0).round() as isize;
         let ci = ci.clamp(0, 255) as usize;
-
         let color = colors[ci];
-        let idx = i * 3;
-        raster[idx] = color.0;
-        raster[idx + 1] = color.1;
-        raster[idx + 2] = color.2;
+        px_rgb[0] = color.0;
+        px_rgb[1] = color.1;
+        px_rgb[2] = color.2;
+    };
+
+    if data.len() >= PAR_PIXEL_THRESHOLD {
+        raster
+            .par_chunks_mut(3)
+            .zip(data.par_iter())
+            .for_each(map_pixel);
+    } else {
+        raster.chunks_mut(3).zip(data.iter()).for_each(map_pixel);
     }
 
     Bitmap::new(x, y, 8, 3, raster)
@@ -76,17 +87,40 @@ pub fn render_shaded_terrain(
     raster_height: usize,
     config: &RenderConfig,
 ) -> Bitmap {
-    assert_eq!(dem.len(), raster_width * raster_height);
-    let mut rgb = vec![0u8; raster_width * raster_height * 3];
-    if raster_width == 0 || raster_height == 0 {
+    let total_pixels = raster_width * raster_height;
+    assert_eq!(dem.len(), total_pixels);
+    let mut rgb = vec![0u8; total_pixels * 3];
+    if total_pixels == 0 {
         return Bitmap::new(raster_width, raster_height, 8, 3, rgb);
     }
 
-    let min_h = dem.iter().copied().fold(f64::INFINITY, f64::min).min(0.0);
-    let max_h = config
-        .max_elevation_override
-        .unwrap_or_else(|| dem.iter().copied().fold(f64::NEG_INFINITY, f64::max))
-        .max(min_h + 1.0);
+    let (raw_min, raw_max) = if total_pixels >= PAR_PIXEL_THRESHOLD {
+        dem.par_chunks(1024)
+            .map(|c| {
+                let mut lo = f64::INFINITY;
+                let mut hi = f64::NEG_INFINITY;
+                for &v in c {
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+                (lo, hi)
+            })
+            .reduce(
+                || (f64::INFINITY, f64::NEG_INFINITY),
+                |(l0, h0), (l1, h1)| (l0.min(l1), h0.max(h1)),
+            )
+    } else {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for &v in dem {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        (lo, hi)
+    };
+
+    let min_h = raw_min.min(0.0);
+    let max_h = config.max_elevation_override.unwrap_or(raw_max).max(min_h + 1.0);
 
     let dx = output.domain_width / (raster_width.saturating_sub(1).max(1) as f64);
     let dy = output.domain_height / (raster_height.saturating_sub(1).max(1) as f64);
@@ -96,7 +130,7 @@ pub fn render_shaded_terrain(
     let ly = -0.516;
     let lz = 0.683;
 
-    for py in 0..raster_height {
+    let shade_row = |py: usize, row_rgb: &mut [u8]| {
         let y_prev = py.saturating_sub(1);
         let y_next = (py + 1).min(raster_height - 1);
         let span_y = ((y_next - y_prev).max(1) as f64) * dy;
@@ -106,8 +140,10 @@ pub fn render_shaded_terrain(
             let x_next = (px + 1).min(raster_width - 1);
             let span_x = ((x_next - x_prev).max(1) as f64) * dx;
 
-            let dh_dx = (dem[py * raster_width + x_next] - dem[py * raster_width + x_prev]) / span_x;
-            let dh_dy = (dem[y_next * raster_width + px] - dem[y_prev * raster_width + px]) / span_y;
+            let dh_dx =
+                (dem[py * raster_width + x_next] - dem[py * raster_width + x_prev]) / span_x;
+            let dh_dy =
+                (dem[y_next * raster_width + px] - dem[y_prev * raster_width + px]) / span_y;
 
             let nx = -config.vertical_exaggeration * dh_dx;
             let ny = -config.vertical_exaggeration * dh_dy;
@@ -121,10 +157,20 @@ pub fn render_shaded_terrain(
             let t = ((h - min_h) / (max_h - min_h)).clamp(0.0, 1.0);
             let base = sample_palette(config.style, t);
 
-            let idx = (py * raster_width + px) * 3;
-            rgb[idx] = (base.0 * shade).round().clamp(0.0, 255.0) as u8;
-            rgb[idx + 1] = (base.1 * shade).round().clamp(0.0, 255.0) as u8;
-            rgb[idx + 2] = (base.2 * shade).round().clamp(0.0, 255.0) as u8;
+            let idx = px * 3;
+            row_rgb[idx] = (base.0 * shade).round().clamp(0.0, 255.0) as u8;
+            row_rgb[idx + 1] = (base.1 * shade).round().clamp(0.0, 255.0) as u8;
+            row_rgb[idx + 2] = (base.2 * shade).round().clamp(0.0, 255.0) as u8;
+        }
+    };
+
+    if total_pixels >= PAR_PIXEL_THRESHOLD {
+        rgb.par_chunks_mut(raster_width * 3)
+            .enumerate()
+            .for_each(|(py, row_rgb)| shade_row(py, row_rgb));
+    } else {
+        for (py, row_rgb) in rgb.chunks_mut(raster_width * 3).enumerate() {
+            shade_row(py, row_rgb);
         }
     }
 
@@ -194,6 +240,16 @@ fn sample_palette(style: TerrainColorStyle, t: f64) -> (f64, f64, f64) {
     stops.last().unwrap().1
 }
 
+#[derive(Clone, Copy)]
+struct LakeTriSpan {
+    tri_idx: usize,
+    sill_h: f64,
+    min_px: usize,
+    max_px: usize,
+    min_py: usize,
+    max_py: usize,
+}
+
 fn overlay_lakes(
     output: &TerrainOutput,
     dem: &[f64],
@@ -201,16 +257,14 @@ fn overlay_lakes(
     raster_height: usize,
     rgb: &mut [u8],
 ) {
+    let total_pixels = raster_width * raster_height;
     let scale_x = (raster_width.saturating_sub(1).max(1)) as f64 / output.domain_width.max(1e-9);
     let scale_y = (raster_height.saturating_sub(1).max(1)) as f64 / output.domain_height.max(1e-9);
     let inv_scale_x = 1.0 / scale_x;
     let inv_scale_y = 1.0 / scale_y;
 
-    let mut water_level_grid = vec![f64::NEG_INFINITY; raster_width * raster_height];
-
-    // Rasterize flat horizontal lake water surface `sill_h` strictly inside triangles
-    // incident to at least one submerged lake vertex (`heights[v] < lake_water_level[v]`).
-    for tri in &output.triangles {
+    // Extract submerged lake triangles (`heights[v] < lake_water_level[v]`)
+    let extract_lake_tri = |(tri_idx, tri): (usize, &Triangle)| -> Option<LakeTriSpan> {
         let verts = [tri.v0, tri.v1, tri.v2];
         let mut sill_h = f64::NEG_INFINITY;
         for &v in &verts {
@@ -220,15 +274,13 @@ fn overlay_lakes(
             }
         }
         if !sill_h.is_finite() {
-            continue;
+            return None;
         }
-        // Require all 3 vertices of the triangle to belong to the same lake basin (or be below/near its sill)
-        // so water does not bleed across narrow ridge divides.
         let basin_water_consistent = verts
             .iter()
             .all(|&v| (output.lake_water_level[v] - sill_h).abs() < 1e-6 || output.heights[v] >= sill_h);
         if !basin_water_consistent {
-            continue;
+            return None;
         }
 
         let p0 = &output.points[tri.v0];
@@ -242,33 +294,127 @@ fn overlay_lakes(
         let max_py =
             ((p0[1].max(p1[1]).max(p2[1]) * scale_y).ceil() as usize).min(raster_height - 1);
 
-        for py in min_py..=max_py {
-            let y = py as f64 * inv_scale_y;
-            for px in min_px..=max_px {
-                let p = Vec2::new(px as f64 * inv_scale_x, y);
-                if Triangle::point_within(p0, p1, p2, &p) {
-                    let idx = py * raster_width + px;
-                    if sill_h > water_level_grid[idx] {
-                        water_level_grid[idx] = sill_h;
+        if min_px > max_px || min_py > max_py {
+            None
+        } else {
+            Some(LakeTriSpan {
+                tri_idx,
+                sill_h,
+                min_px,
+                max_px,
+                min_py,
+                max_py,
+            })
+        }
+    };
+
+    let lake_tris: Vec<LakeTriSpan> = if output.triangles.len() >= 1024 {
+        output
+            .triangles
+            .par_iter()
+            .enumerate()
+            .filter_map(extract_lake_tri)
+            .collect()
+    } else {
+        output
+            .triangles
+            .iter()
+            .enumerate()
+            .filter_map(extract_lake_tri)
+            .collect()
+    };
+
+    if lake_tris.is_empty() {
+        return;
+    }
+
+    let mut water_level_grid = vec![f64::NEG_INFINITY; total_pixels];
+
+    if total_pixels >= PAR_PIXEL_THRESHOLD && raster_height > BAND_ROWS {
+        let num_bands = raster_height.div_ceil(BAND_ROWS);
+        let mut band_tris: Vec<Vec<LakeTriSpan>> = vec![Vec::new(); num_bands];
+        for lt in lake_tris {
+            let b0 = lt.min_py / BAND_ROWS;
+            let b1 = (lt.max_py / BAND_ROWS).min(num_bands - 1);
+            for band in &mut band_tris[b0..=b1] {
+                band.push(lt);
+            }
+        }
+
+        water_level_grid
+            .par_chunks_mut(BAND_ROWS * raster_width)
+            .enumerate()
+            .for_each(|(band_idx, band_wl)| {
+                let band_y0 = band_idx * BAND_ROWS;
+                let band_rows = band_wl.len() / raster_width;
+                let band_y1 = band_y0 + band_rows;
+
+                for lt in &band_tris[band_idx] {
+                    let tri = &output.triangles[lt.tri_idx];
+                    let p0 = &output.points[tri.v0];
+                    let p1 = &output.points[tri.v1];
+                    let p2 = &output.points[tri.v2];
+
+                    let py_start = lt.min_py.max(band_y0);
+                    let py_end = lt.max_py.min(band_y1 - 1);
+                    for py in py_start..=py_end {
+                        let y = py as f64 * inv_scale_y;
+                        let row_off = (py - band_y0) * raster_width;
+                        for px in lt.min_px..=lt.max_px {
+                            let p = Vec2::new(px as f64 * inv_scale_x, y);
+                            if Triangle::point_within(p0, p1, p2, &p) {
+                                let idx = row_off + px;
+                                if lt.sill_h > band_wl[idx] {
+                                    band_wl[idx] = lt.sill_h;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+    } else {
+        for lt in &lake_tris {
+            let tri = &output.triangles[lt.tri_idx];
+            let p0 = &output.points[tri.v0];
+            let p1 = &output.points[tri.v1];
+            let p2 = &output.points[tri.v2];
+
+            for py in lt.min_py..=lt.max_py {
+                let y = py as f64 * inv_scale_y;
+                for px in lt.min_px..=lt.max_px {
+                    let p = Vec2::new(px as f64 * inv_scale_x, y);
+                    if Triangle::point_within(p0, p1, p2, &p) {
+                        let idx = py * raster_width + px;
+                        if lt.sill_h > water_level_grid[idx] {
+                            water_level_grid[idx] = lt.sill_h;
+                        }
                     }
                 }
             }
         }
     }
 
-    for i in 0..dem.len() {
-        let wl = water_level_grid[i];
+    let blend_pixel = |(px_rgb, (&wl, &dem_h)): (&mut [u8], (&f64, &f64))| {
         if wl.is_finite() {
-            let depth = wl - dem[i];
+            let depth = wl - dem_h;
             if depth > 1e-2 {
                 let alpha = (0.58 + 0.34 * (depth / 30.0).min(1.0)).clamp(0.58, 0.92);
                 let lake_color = (62.0, 128.0, 196.0);
-                let idx = i * 3;
-                rgb[idx] = ((1.0 - alpha) * (rgb[idx] as f64) + alpha * lake_color.0) as u8;
-                rgb[idx + 1] = ((1.0 - alpha) * (rgb[idx + 1] as f64) + alpha * lake_color.1) as u8;
-                rgb[idx + 2] = ((1.0 - alpha) * (rgb[idx + 2] as f64) + alpha * lake_color.2) as u8;
+                px_rgb[0] = ((1.0 - alpha) * (px_rgb[0] as f64) + alpha * lake_color.0) as u8;
+                px_rgb[1] = ((1.0 - alpha) * (px_rgb[1] as f64) + alpha * lake_color.1) as u8;
+                px_rgb[2] = ((1.0 - alpha) * (px_rgb[2] as f64) + alpha * lake_color.2) as u8;
             }
         }
+    };
+
+    if total_pixels >= PAR_PIXEL_THRESHOLD {
+        rgb.par_chunks_mut(3)
+            .zip(water_level_grid.par_iter().zip(dem.par_iter()))
+            .for_each(blend_pixel);
+    } else {
+        rgb.chunks_mut(3)
+            .zip(water_level_grid.iter().zip(dem.iter()))
+            .for_each(blend_pixel);
     }
 }
 
@@ -280,8 +426,7 @@ fn overlay_rivers(
     rgb: &mut [u8],
 ) {
     let n = output.points.len();
-    let mean_cell_area =
-        (output.domain_width * output.domain_height) / (n.max(1) as f64);
+    let mean_cell_area = (output.domain_width * output.domain_height) / (n.max(1) as f64);
     let min_area = (config.river_area_cell_multiple * mean_cell_area).max(mean_cell_area);
     let max_area = output
         .drainage_areas
@@ -296,26 +441,36 @@ fn overlay_rivers(
     let scale_y = (raster_height.saturating_sub(1).max(1)) as f64 / output.domain_height.max(1e-9);
     let approx_spacing = mean_cell_area.sqrt();
 
-    // Sort river segments from smallest tributaries to largest trunks so major rivers render on top
-    let mut segments: Vec<(usize, usize, f64)> = Vec::new();
-    for i in 0..n {
+    let extract_segment = |i: usize| -> Option<(usize, usize, f64)> {
         let target = output.flow[i];
         if target == NODE_EXTERNAL || target == NODE_LAKE {
-            continue;
+            return None;
         }
         let area = output.drainage_areas[i];
         if area < min_area {
-            continue;
+            return None;
         }
         // Skip long non-neighbor lake-bottom -> pass chord jumps when wide lakes are drawn
         if output.base_flow[i] == NODE_LAKE
             && output.points[i].distance(&output.points[target]) > 2.6 * approx_spacing
         {
-            continue;
+            return None;
         }
-        segments.push((i, target, area));
+        Some((i, target, area))
+    };
+
+    // Sort river segments from smallest tributaries to largest trunks so major rivers render on top
+    let mut segments: Vec<(usize, usize, f64)> = if n >= 2048 {
+        (0..n).into_par_iter().filter_map(extract_segment).collect()
+    } else {
+        (0..n).filter_map(extract_segment).collect()
+    };
+
+    if segments.len() >= 1024 {
+        segments.par_sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+    } else {
+        segments.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
     }
-    segments.sort_by(|a, b| a.2.total_cmp(&b.2));
 
     for (i, target, area) in segments {
         let strength = ((area.ln() - log_min) / log_span).clamp(0.0, 1.0);

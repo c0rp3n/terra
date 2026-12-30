@@ -86,8 +86,8 @@ impl HashGrid {
         true
     }
 
-    pub fn get_neighbours(&self, p: &Vec2, n: usize) -> Vec<usize> {
-        let mut result = Vec::new();
+    #[inline]
+    fn window_bounds(&self, p: &Vec2, n: usize) -> Option<(usize, usize, usize, usize)> {
         let cx_isize = (p[0] / self.cell_size).floor() as isize;
         let cy_isize = (p[1] / self.cell_size).floor() as isize;
         let n_isize = n as isize;
@@ -98,16 +98,54 @@ impl HashGrid {
         let max_y = ((cy_isize + n_isize).max(0) as usize).min(self.grid_height.saturating_sub(1));
 
         if min_x > max_x || min_y > max_y {
-            return result;
+            None
+        } else {
+            Some((min_x, max_x, min_y, max_y))
         }
+    }
+
+    /// Invoke `f` for every point index stored in the `(2n + 1) x (2n + 1)` cell neighborhood
+    /// around `p` without allocating an intermediate `Vec`.
+    #[inline]
+    pub fn for_each_neighbour(&self, p: &Vec2, n: usize, mut f: impl FnMut(usize)) {
+        let Some((min_x, max_x, min_y, max_y)) = self.window_bounds(p, n) else {
+            return;
+        };
 
         for ny in min_y..=max_y {
             let row_offset = ny * self.grid_width;
             for nx in min_x..=max_x {
-                result.extend_from_slice(&self.cells[row_offset + nx]);
+                for &idx in &self.cells[row_offset + nx] {
+                    f(idx);
+                }
+            }
+        }
+    }
+
+    /// Short-circuiting check over the `(2n + 1) x (2n + 1)` cell neighborhood around `p`.
+    #[inline]
+    pub fn any_neighbour(&self, p: &Vec2, n: usize, mut pred: impl FnMut(usize) -> bool) -> bool {
+        let Some((min_x, max_x, min_y, max_y)) = self.window_bounds(p, n) else {
+            return false;
+        };
+
+        for ny in min_y..=max_y {
+            let row_offset = ny * self.grid_width;
+            for nx in min_x..=max_x {
+                for &idx in &self.cells[row_offset + nx] {
+                    if pred(idx) {
+                        return true;
+                    }
+                }
             }
         }
 
+        false
+    }
+
+    pub fn get_neighbours(&self, p: &Vec2, n: usize) -> Vec<usize> {
+        let mut result = Vec::new();
+        self.for_each_neighbour(p, n, |idx| result.push(idx));
         result
     }
 }

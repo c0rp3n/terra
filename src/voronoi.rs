@@ -1,6 +1,9 @@
-use crate::types::{Rect, Triangle, UndirectedGraph, Vec2};
+use crate::types::{MeshTopology, Rect, Triangle, UndirectedGraph, Vec2};
 use petgraph::graph::NodeIndex;
+use rayon::prelude::*;
 use std::collections::HashMap;
+
+const PAR_VORONOI_THRESHOLD: usize = 512;
 
 #[derive(Debug, Clone, Copy)]
 pub struct VoronoiEdge {
@@ -27,13 +30,23 @@ impl Voronoi {
     pub fn generate(&mut self, points: &[Vec2], triangles: &[Triangle]) {
         self.edges.clear();
 
-        let circumcenters: Vec<Vec2> = triangles
-            .iter()
-            .map(|tri| {
-                circumcenter(&points[tri.v0], &points[tri.v1], &points[tri.v2])
-                    .unwrap_or_default()
-            })
-            .collect();
+        let circumcenters: Vec<Vec2> = if triangles.len() >= PAR_VORONOI_THRESHOLD {
+            triangles
+                .par_iter()
+                .map(|tri| {
+                    circumcenter(&points[tri.v0], &points[tri.v1], &points[tri.v2])
+                        .unwrap_or_default()
+                })
+                .collect()
+        } else {
+            triangles
+                .iter()
+                .map(|tri| {
+                    circumcenter(&points[tri.v0], &points[tri.v1], &points[tri.v2])
+                        .unwrap_or_default()
+                })
+                .collect()
+        };
 
         // Map canonical undirected triangle edges (min_v, max_v) -> first triangle index
         let mut edge_to_tri: HashMap<(usize, usize), usize> =
@@ -88,9 +101,6 @@ pub fn compute_clipped_voronoi_cells(
     bounds: Rect<f64>,
 ) -> (Vec<Vec<Vec2>>, Vec<f64>) {
     let n = points.len();
-    let mut cells = Vec::with_capacity(n);
-    let mut areas = Vec::with_capacity(n);
-
     let domain_poly = [
         Vec2::new(bounds.x0, bounds.y0),
         Vec2::new(bounds.x1, bounds.y0),
@@ -98,7 +108,7 @@ pub fn compute_clipped_voronoi_cells(
         Vec2::new(bounds.x0, bounds.y1),
     ];
 
-    for (i, pi) in points.iter().enumerate() {
+    let clip_one = |i: usize, pi: &Vec2| -> (Vec<Vec2>, f64) {
         let mut poly = domain_poly.to_vec();
         let node = NodeIndex::new(i);
         if node.index() < graph.node_count() {
@@ -114,11 +124,22 @@ pub fn compute_clipped_voronoi_cells(
             }
         }
         let area = polygon_area(&poly);
-        cells.push(poly);
-        areas.push(area);
-    }
+        (poly, area)
+    };
 
-    (cells, areas)
+    if n >= PAR_VORONOI_THRESHOLD {
+        points
+            .par_iter()
+            .enumerate()
+            .map(|(i, pi)| clip_one(i, pi))
+            .unzip()
+    } else {
+        points
+            .iter()
+            .enumerate()
+            .map(|(i, pi)| clip_one(i, pi))
+            .unzip()
+    }
 }
 
 /// Compute only the clipped Voronoi cell areas `a_k` in `O(N)` without allocating result polygons.
@@ -128,8 +149,6 @@ pub fn compute_clipped_voronoi_areas(
     bounds: Rect<f64>,
 ) -> Vec<f64> {
     let n = points.len();
-    let mut areas = Vec::with_capacity(n);
-
     let domain_poly = [
         Vec2::new(bounds.x0, bounds.y0),
         Vec2::new(bounds.x1, bounds.y0),
@@ -137,10 +156,7 @@ pub fn compute_clipped_voronoi_areas(
         Vec2::new(bounds.x0, bounds.y1),
     ];
 
-    let mut poly = Vec::with_capacity(16);
-    let mut next_poly = Vec::with_capacity(16);
-
-    for (i, pi) in points.iter().enumerate() {
+    let clip_area = |i: usize, pi: &Vec2, poly: &mut Vec<Vec2>, next_poly: &mut Vec<Vec2>| -> f64 {
         poly.clear();
         poly.extend_from_slice(&domain_poly);
 
@@ -151,17 +167,84 @@ pub fn compute_clipped_voronoi_areas(
                 if j == i {
                     continue;
                 }
-                clip_polygon_bisector_into(&poly, pi, &points[j], &mut next_poly);
-                std::mem::swap(&mut poly, &mut next_poly);
+                clip_polygon_bisector_into(poly, pi, &points[j], next_poly);
+                std::mem::swap(poly, next_poly);
                 if poly.len() < 3 {
                     break;
                 }
             }
         }
-        areas.push(polygon_area(&poly));
-    }
+        polygon_area(poly)
+    };
 
-    areas
+    if n >= PAR_VORONOI_THRESHOLD {
+        points
+            .par_iter()
+            .enumerate()
+            .map_init(
+                || (Vec::with_capacity(16), Vec::with_capacity(16)),
+                |(poly, next_poly), (i, pi)| clip_area(i, pi, poly, next_poly),
+            )
+            .collect()
+    } else {
+        let mut poly = Vec::with_capacity(16);
+        let mut next_poly = Vec::with_capacity(16);
+        points
+            .iter()
+            .enumerate()
+            .map(|(i, pi)| clip_area(i, pi, &mut poly, &mut next_poly))
+            .collect()
+    }
+}
+
+/// CSR-accelerated clipped Voronoi cell area computation over `MeshTopology`.
+pub(crate) fn compute_clipped_voronoi_areas_csr(
+    points: &[Vec2],
+    topology: &MeshTopology,
+    bounds: Rect<f64>,
+) -> Vec<f64> {
+    let n = points.len();
+    let domain_poly = [
+        Vec2::new(bounds.x0, bounds.y0),
+        Vec2::new(bounds.x1, bounds.y0),
+        Vec2::new(bounds.x1, bounds.y1),
+        Vec2::new(bounds.x0, bounds.y1),
+    ];
+
+    let clip_area = |i: usize, pi: &Vec2, poly: &mut Vec<Vec2>, next_poly: &mut Vec<Vec2>| -> f64 {
+        poly.clear();
+        poly.extend_from_slice(&domain_poly);
+
+        if i < topology.node_count() {
+            for &j in topology.neighbors(i) {
+                clip_polygon_bisector_into(poly, pi, &points[j], next_poly);
+                std::mem::swap(poly, next_poly);
+                if poly.len() < 3 {
+                    break;
+                }
+            }
+        }
+        polygon_area(poly)
+    };
+
+    if n >= PAR_VORONOI_THRESHOLD {
+        points
+            .par_iter()
+            .enumerate()
+            .map_init(
+                || (Vec::with_capacity(16), Vec::with_capacity(16)),
+                |(poly, next_poly), (i, pi)| clip_area(i, pi, poly, next_poly),
+            )
+            .collect()
+    } else {
+        let mut poly = Vec::with_capacity(16);
+        let mut next_poly = Vec::with_capacity(16);
+        points
+            .iter()
+            .enumerate()
+            .map(|(i, pi)| clip_area(i, pi, &mut poly, &mut next_poly))
+            .collect()
+    }
 }
 
 fn clip_polygon_bisector(poly: &[Vec2], pi: &Vec2, pj: &Vec2) -> Vec<Vec2> {

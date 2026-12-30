@@ -4,10 +4,13 @@ use crate::noise::SdNoise;
 use crate::poisson_disc_sampler::PoissonDiscSampler;
 use crate::stream_power_equation::StreamPowerEquation;
 use crate::thermal_erosion::ThermalSlopeMode;
-use crate::types::{FlowGraph, FlowRouting, Rect, Triangle, Vec2};
+use crate::types::{FlowGraph, FlowRouting, MeshTopology, Rect, Triangle, Vec2};
 use crate::uplift::{sample_uplift_normalized, NoiseUplift, Uplift};
-use crate::voronoi::compute_clipped_voronoi_areas;
+use crate::voronoi::compute_clipped_voronoi_areas_csr;
+use rayon::prelude::*;
 use std::boxed::Box;
+
+const PAR_NODE_THRESHOLD: usize = 1024;
 
 /// Initial node elevation specification prior to running the uplift/erosion simulation loop.
 #[derive(Clone, Debug, Default)]
@@ -164,9 +167,11 @@ impl TerrainGenerator {
         let points = sampled.points;
         let n = points.len();
 
-        // Step 2 (Sec. 4.1): Delaunay triangulation and deduplicated planar graph G
+        // Step 2 (Sec. 4.1): Delaunay triangulation, planar graph G, and static CSR topology
         let triangles = triangulate(&points);
         let (graph, hull_boundary) = FlowGraph::build_graph_and_boundary(n, &triangles);
+        let flat_points = Self::flatten_points(&points);
+        let topology = MeshTopology::from_graph_flat_points(n, &graph, &flat_points);
 
         let mut is_external = sampled.is_external;
         for i in 0..n {
@@ -177,7 +182,7 @@ impl TerrainGenerator {
 
         // Step 3 (Sec. 4.1): Clipped Voronoi cell areas a_k (m^2)
         let bounds = Rect::new(0.0, 0.0, config.domain_width, config.domain_height);
-        let cell_areas = compute_clipped_voronoi_areas(&points, &graph, bounds);
+        let cell_areas = compute_clipped_voronoi_areas_csr(&points, &topology, bounds);
 
         // Step 4: Initial elevations h_k(0)
         let mut heights = self.build_initial_heights(config, &points, &is_external);
@@ -185,30 +190,35 @@ impl TerrainGenerator {
         // Step 5: Sample uplift map U(p_k) at each graph node
         let (uw, uh) = config.uplift_map_size;
         let uplift_map = uplift.generate(uw, uh);
-        let uplift_rates: Vec<f64> = points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                if is_external[i] {
-                    0.0
-                } else {
-                    sample_uplift_normalized(
-                        &uplift_map,
-                        uw,
-                        uh,
-                        p[0],
-                        p[1],
-                        config.domain_width,
-                        config.domain_height,
-                    )
-                }
-            })
-            .collect();
+        let sample_node_uplift = |(i, p): (usize, &Vec2)| -> f64 {
+            if is_external[i] {
+                0.0
+            } else {
+                sample_uplift_normalized(
+                    &uplift_map,
+                    uw,
+                    uh,
+                    p[0],
+                    p[1],
+                    config.domain_width,
+                    config.domain_height,
+                )
+            }
+        };
+        let uplift_rates: Vec<f64> = if n >= PAR_NODE_THRESHOLD {
+            points
+                .par_iter()
+                .enumerate()
+                .map(sample_node_uplift)
+                .collect()
+        } else {
+            points.iter().enumerate().map(sample_node_uplift).collect()
+        };
 
-        let flat_points = Self::flatten_points(&points);
-        let flow_graph = FlowGraph::with_metadata(
+        let flow_graph = FlowGraph::with_topology_and_metadata(
             n,
             graph,
+            topology,
             flat_points,
             heights.clone(),
             cell_areas,
@@ -336,27 +346,28 @@ impl TerrainGenerator {
                 persistence,
             } => {
                 let noise = SdNoise::new(self.seed);
-                points
-                    .iter()
-                    .map(|p| {
-                        let fbm = noise.fbm2d(
-                            p[0] * *frequency,
-                            p[1] * *frequency,
-                            *octaves,
-                            2.0,
-                            *persistence,
-                        );
-                        ((0.5 + 0.6 * fbm).clamp(0.0, 1.0)) * *amplitude
-                    })
-                    .collect()
+                let eval = |p: &Vec2| -> f64 {
+                    let fbm = noise.fbm2d(
+                        p[0] * *frequency,
+                        p[1] * *frequency,
+                        *octaves,
+                        2.0,
+                        *persistence,
+                    );
+                    ((0.5 + 0.6 * fbm).clamp(0.0, 1.0)) * *amplitude
+                };
+                if n >= PAR_NODE_THRESHOLD {
+                    points.par_iter().map(eval).collect()
+                } else {
+                    points.iter().map(eval).collect()
+                }
             }
             InitialHeights::Heightmap {
                 width,
                 height,
                 values,
-            } => points
-                .iter()
-                .map(|p| {
+            } => {
+                let eval = |p: &Vec2| -> f64 {
                     sample_uplift_normalized(
                         values,
                         *width,
@@ -366,8 +377,13 @@ impl TerrainGenerator {
                         config.domain_width,
                         config.domain_height,
                     )
-                })
-                .collect(),
+                };
+                if n >= PAR_NODE_THRESHOLD {
+                    points.par_iter().map(eval).collect()
+                } else {
+                    points.iter().map(eval).collect()
+                }
+            }
         };
 
         if config.pin_boundary_to_zero {

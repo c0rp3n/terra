@@ -817,6 +817,7 @@ dependencies = [
  "petgraph",
  "png",
  "rand",
+ "rayon",
  "tiff",
 ]
 
