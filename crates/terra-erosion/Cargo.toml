@@ -1,0 +1,12 @@
+[package]
+name = "terra-erosion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Implicit stream-power fluvial incision and parallel thermal talus slope projection solvers"
+
+[dependencies]
+terra-types.workspace = true
+terra-noise.workspace = true
+terra-hydrology.workspace = true
+rayon.workspace = true

@@ -1,0 +1,13 @@
+use terra_types::Bitmap;
+
+pub fn raster(x: usize, y: usize, min: f64, max: f64, data: &[f64]) -> Bitmap {
+    let diff = max - min;
+    let mut raster = vec![0u8; data.len()];
+
+    for (i, &h) in data.iter().enumerate() {
+        let ci = (((h - min) / diff) * 255.0) as u8;
+        raster[i] = ci;
+    }
+
+    Bitmap::new(x, y, 8, 1, raster)
+}

@@ -1,0 +1,17 @@
+[package]
+name = "terra-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line interface for Terra terrain generation and erosion simulation"
+
+[[bin]]
+name = "terra"
+path = "src/main.rs"
+
+[dependencies]
+terra.workspace = true
+clap.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true

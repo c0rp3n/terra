@@ -1,0 +1,11 @@
+[package]
+name = "terra-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core geometric, spatial, CSR topology, bitmap, and simulation output types for Terra"
+
+[dependencies]
+nalgebra.workspace = true
+petgraph.workspace = true
+rayon.workspace = true

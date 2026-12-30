@@ -1,0 +1,15 @@
+[package]
+name = "terra-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "High-level Cordonnier et al. (2016) terrain generation and tectonic/erosion simulation pipeline"
+
+[dependencies]
+terra-types.workspace = true
+terra-noise.workspace = true
+terra-mesh.workspace = true
+terra-uplift.workspace = true
+terra-hydrology.workspace = true
+terra-erosion.workspace = true
+rayon.workspace = true

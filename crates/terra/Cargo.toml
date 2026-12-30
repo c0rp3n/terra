@@ -1,0 +1,28 @@
+[package]
+name = "terra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Terrain generation and geomorphological erosion simulation library"
+
+[dependencies]
+terra-math.workspace = true
+terra-noise.workspace = true
+terra-types.workspace = true
+terra-uplift.workspace = true
+terra-mesh.workspace = true
+terra-hydrology.workspace = true
+terra-hydraulic.workspace = true
+terra-erosion.workspace = true
+terra-sim.workspace = true
+terra-render.workspace = true
+terra-io.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+petgraph.workspace = true
+rayon.workspace = true
+
+[[bench]]
+name = "erosion"
+harness = false

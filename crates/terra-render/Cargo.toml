@@ -1,0 +1,10 @@
+[package]
+name = "terra-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Parallel barycentric and Gaussian DEM rasterisation, hillshading, and river/lake overlay rendering"
+
+[dependencies]
+terra-types.workspace = true
+rayon.workspace = true

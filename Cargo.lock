@@ -811,17 +811,129 @@ dependencies = [
 name = "terra"
 version = "0.1.0"
 dependencies = [
- "clap",
  "criterion",
- "delaunator",
- "nalgebra",
  "petgraph",
- "png",
- "rand",
+ "rayon",
+ "terra-erosion",
+ "terra-hydraulic",
+ "terra-hydrology",
+ "terra-io",
+ "terra-math",
+ "terra-mesh",
+ "terra-noise",
+ "terra-render",
+ "terra-sim",
+ "terra-types",
+ "terra-uplift",
+]
+
+[[package]]
+name = "terra-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
  "rayon",
  "serde",
  "serde_json",
+ "terra",
+]
+
+[[package]]
+name = "terra-erosion"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "terra-hydrology",
+ "terra-noise",
+ "terra-types",
+]
+
+[[package]]
+name = "terra-hydraulic"
+version = "0.1.0"
+dependencies = [
+ "rand",
+ "terra-math",
+ "terra-types",
+]
+
+[[package]]
+name = "terra-hydrology"
+version = "0.1.0"
+dependencies = [
+ "petgraph",
+ "rayon",
+ "terra-mesh",
+ "terra-types",
+]
+
+[[package]]
+name = "terra-io"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "serde",
+ "serde_json",
+ "terra-types",
  "tiff",
+]
+
+[[package]]
+name = "terra-math"
+version = "0.1.0"
+
+[[package]]
+name = "terra-mesh"
+version = "0.1.0"
+dependencies = [
+ "delaunator",
+ "petgraph",
+ "rand",
+ "rayon",
+ "terra-math",
+ "terra-types",
+]
+
+[[package]]
+name = "terra-noise"
+version = "0.1.0"
+
+[[package]]
+name = "terra-render"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "terra-types",
+]
+
+[[package]]
+name = "terra-sim"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "terra-erosion",
+ "terra-hydrology",
+ "terra-mesh",
+ "terra-noise",
+ "terra-types",
+ "terra-uplift",
+]
+
+[[package]]
+name = "terra-types"
+version = "0.1.0"
+dependencies = [
+ "nalgebra",
+ "petgraph",
+ "rayon",
+]
+
+[[package]]
+name = "terra-uplift"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "terra-noise",
 ]
 
 [[package]]

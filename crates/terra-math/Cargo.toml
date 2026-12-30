@@ -1,0 +1,6 @@
+[package]
+name = "terra-math"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core scalar math utilities for Terra"

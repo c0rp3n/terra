@@ -1,0 +1,6 @@
+[package]
+name = "terra-noise"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic 2D/3D gradient Perlin, fBm, and erosive noise generators"

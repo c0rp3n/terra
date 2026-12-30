@@ -1,0 +1,13 @@
+[package]
+name = "terra-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "8/16-bit PNG & TIFF heightmap I/O, Wavefront OBJ exporters, and stream-graph JSON serialization"
+
+[dependencies]
+terra-types.workspace = true
+png.workspace = true
+tiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true

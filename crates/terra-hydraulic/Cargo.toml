@@ -1,0 +1,11 @@
+[package]
+name = "terra-hydraulic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lagrangian particle-droplet hydraulic erosion on heightfields and triangle meshes"
+
+[dependencies]
+terra-types.workspace = true
+terra-math.workspace = true
+rand.workspace = true

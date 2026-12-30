@@ -7,6 +7,26 @@
 
 `terra` implements the coupled tectonic uplift, implicit fluvial stream-power incision, lake overflow pass routing, and thermal talus erosion model of **Cordonnier et al. (2016)** (*Large Scale Terrain Generation from Tectonic Uplift and Fluvial Erosion*, Eurographics 2016), accelerated across multi-core CPUs with `rayon` while maintaining strict thread-count determinism.
 
+## Workspace Architecture
+
+The project is organized as a multi-crate Cargo workspace under `crates/` so independent subsystems compile concurrently:
+
+| Crate | Responsibility |
+| :--- | :--- |
+| `terra-math` | Scalar math helpers (zero external dependencies) |
+| `terra-noise` | Deterministic 2D/3D gradient Perlin, fBm, and erosive noise (zero external dependencies) |
+| `terra-types` | Core geometry (`Vec2`, `Vec3`, `Rect`, `Triangle`), `Bitmap`, `HashGrid`, CSR `MeshTopology`, and simulation DTOs |
+| `terra-uplift` | Tectonic uplift patterns (`Constant`, `Noise`, `Disc`, `Smooth`, `Piecewise`, `Custom`, `Zero`) and bilinear sampling |
+| `terra-mesh` | Seeded Bridson Poisson-disc sampling, Delaunay triangulation, and parallel clipped Voronoi cell areas |
+| `terra-hydrology` | Parallel stream-tree routing, $O(N + M \log M)$ lake overflow saddle-pass routing, DFS subtree drainage areas, and `Slope` |
+| `terra-hydraulic` | Particle-droplet hydraulic erosion on regular grids and triangle meshes |
+| `terra-erosion` | Implicit backward-Euler `StreamPowerEquation`, parallel subtree `FluvialErosion`, and hybrid pull/Dijkstra `ThermalErosion` |
+| `terra-sim` | High-level `TerrainGenerator` and `TerrainConfig` simulation orchestrator |
+| `terra-render` | Parallel row-band barycentric & Gaussian DEM rasterisers, Lambertian hillshading, and river/lake overlays |
+| `terra-io` | 8/16-bit grayscale PNG & TIFF heightmap I/O, Delaunay & DEM-grid Wavefront `.obj` writers, and stream-graph JSON serialization |
+| `terra` | Umbrella library facade re-exporting all sub-crates, integration benchmarks, and examples |
+| `terra-cli` | Command-line binary (`terra`) providing `generate`, `erode`, `render`, `uplift`, and `presets` subcommands |
+
 ## Command-Line Interface (`terra`)
 
 Build and run the `terra` CLI via Cargo:

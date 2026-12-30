@@ -1,0 +1,12 @@
+[package]
+name = "terra-hydrology"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stream-tree routing, O(N + M log M) lake overflow pass connection, drainage area accumulation, and slope evaluation"
+
+[dependencies]
+terra-types.workspace = true
+terra-mesh.workspace = true
+petgraph.workspace = true
+rayon.workspace = true
