@@ -1,5 +1,4 @@
-use super::{Vec2, Vec3, VecExt, Vec3Ext};
-
+use super::{Vec2, Vec3, Vec3Ext};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Triangle {
@@ -16,29 +15,34 @@ impl Triangle {
     pub fn vert_indices(&self) -> [usize; 3] {
         [self.v0, self.v1, self.v2]
     }
+
     pub fn area(a: &Vec2, b: &Vec2, c: &Vec2) -> f64 {
         let det = a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]);
         det / 2.0
     }
 
+    /// Compute barycentric coordinates `(w0, w1, w2)` of `p` with respect to `(p0, p1, p2)`.
+    #[inline]
+    pub fn barycentric(p0: &Vec2, p1: &Vec2, p2: &Vec2, p: &Vec2) -> (f64, f64, f64) {
+        let denom = (p1[1] - p2[1]) * (p0[0] - p2[0]) + (p2[0] - p1[0]) * (p0[1] - p2[1]);
+        if denom.abs() < 1e-15 {
+            return (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0);
+        }
+        let w0 = ((p1[1] - p2[1]) * (p[0] - p2[0]) + (p2[0] - p1[0]) * (p[1] - p2[1])) / denom;
+        let w1 = ((p2[1] - p0[1]) * (p[0] - p2[0]) + (p0[0] - p2[0]) * (p[1] - p2[1])) / denom;
+        let w2 = 1.0 - w0 - w1;
+        (w0, w1, w2)
+    }
+
     pub fn point_within(p0: &Vec2, p1: &Vec2, p2: &Vec2, p: &Vec2) -> bool {
-        let total = Triangle::area(p0, p1, p2).abs();
-        let a0 = Triangle::area(p, p1, p2).abs();
-        let a1 = Triangle::area(p, p0, p2).abs();
-        let a2 = Triangle::area(p, p0, p1).abs();
-        let eps = 1e-12;
-        a0 + a1 + a2 <= total + eps
+        let (w0, w1, w2) = Self::barycentric(p0, p1, p2, p);
+        let eps = -1e-9;
+        w0 >= eps && w1 >= eps && w2 >= eps
     }
 
     pub fn spatial_interp(p0: &Vec3, p1: &Vec3, p2: &Vec3, p: &Vec2) -> f64 {
-        let a = p.distance(&p0.to_vec2());
-        let b = p.distance(&p1.to_vec2());
-        let c = p.distance(&p2.to_vec2());
-        let t = a + b + c;
-        let wa = a / t;
-        let wb = b / t;
-        let wc = c / t;
-        p0[2] * wa + p1[2] * wb + p2[2] * wc
+        let (w0, w1, w2) = Self::barycentric(&p0.to_vec2(), &p1.to_vec2(), &p2.to_vec2(), p);
+        p0[2] * w0 + p1[2] * w1 + p2[2] * w2
     }
 
     pub fn normal(p0: &Vec3, p1: &Vec3, p2: &Vec3) -> Vec3 {
@@ -49,7 +53,7 @@ impl Triangle {
             e1[2] * e2[0] - e1[0] * e2[2],
             e1[0] * e2[1] - e1[1] * e2[0],
         );
-        n.normalize()
+        Vec3Ext::normalize(&n)
     }
 }
 

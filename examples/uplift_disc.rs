@@ -1,32 +1,41 @@
-use std::io::Write;
-use terra::TerrainGenerator;
-use terra::DiscUplift;
+use terra::io::{write_image, write_obj};
+use terra::{
+    rasterize_barycentric, render_shaded_terrain, DiscUplift, RenderConfig, TerrainConfig,
+    TerrainGenerator,
+};
 
 fn main() {
-    let width = 512;
-    let height = 512;
+    std::fs::create_dir_all("output").unwrap();
 
     let generator = TerrainGenerator::new(42);
-    // Disc uplift centered at (256, 256) with radius 150
-    let uplift = DiscUplift::new(1.0, 256.0, 256.0, 150.0);
+    let config = TerrainConfig::default();
+    let uplift = DiscUplift::uniform_disc(5.0e-4, 256.0, 256.0, 180.0, 0.5e-4);
 
-    let (points, _triangles, heights) = generator.generate_with_uplift(
-        width,
-        height,
-        5.0,
-        0.005,
-        100,
-        Box::new(uplift),
+    let output = generator.simulate(&config, &uplift);
+    println!(
+        "Disc uplift: {} nodes, {} triangles, height {:.1} m to {:.1} m",
+        output.points.len(),
+        output.triangles.len(),
+        output.min_height(),
+        output.max_height()
     );
 
-    println!("Generated {} points", points.len());
-    let min_h = heights.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max_h = heights.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    println!("Height range: {:.2} to {:.2}", min_h, max_h);
-
-    let mut f = std::fs::File::create("uplift_disc_heights.txt").unwrap();
-    for (i, h) in heights.iter().enumerate() {
-        writeln!(f, "{} {}", i, h).unwrap();
-    }
-    println!("Wrote uplift_disc_heights.txt");
+    let dem = rasterize_barycentric(
+        &output.points,
+        &output.triangles,
+        &output.heights,
+        output.domain_width,
+        output.domain_height,
+        512,
+        512,
+    );
+    let bitmap = render_shaded_terrain(&output, &dem, 512, 512, &RenderConfig::default());
+    write_image("output/uplift_disc.png", &bitmap);
+    write_obj(
+        "output/uplift_disc.obj",
+        &output.points,
+        &output.heights,
+        &output.triangles,
+    );
+    println!("Wrote output/uplift_disc.png and output/uplift_disc.obj");
 }

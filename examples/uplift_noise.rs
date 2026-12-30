@@ -1,31 +1,41 @@
-use std::io::Write;
-use terra::TerrainGenerator;
-use terra::NoiseUplift;
+use terra::io::{write_image, write_obj};
+use terra::{
+    rasterize_barycentric, render_shaded_terrain, NoiseUplift, RenderConfig, TerrainConfig,
+    TerrainGenerator,
+};
 
 fn main() {
-    let width = 512;
-    let height = 512;
+    std::fs::create_dir_all("output").unwrap();
 
     let generator = TerrainGenerator::new(42);
-    let uplift = NoiseUplift::new(1.0, 123, 0.01);
+    let config = TerrainConfig::default();
+    let uplift = NoiseUplift::new(5.0e-4, 123, 0.008);
 
-    let (points, _triangles, heights) = generator.generate_with_uplift(
-        width,
-        height,
-        5.0,
-        0.005,
-        100,
-        Box::new(uplift),
+    let output = generator.simulate(&config, &uplift);
+    println!(
+        "Noise uplift: {} nodes, {} triangles, height {:.1} m to {:.1} m",
+        output.points.len(),
+        output.triangles.len(),
+        output.min_height(),
+        output.max_height()
     );
 
-    println!("Generated {} points", points.len());
-    let min_h = heights.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max_h = heights.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    println!("Height range: {:.2} to {:.2}", min_h, max_h);
-
-    let mut f = std::fs::File::create("uplift_noise_heights.txt").unwrap();
-    for (i, h) in heights.iter().enumerate() {
-        writeln!(f, "{} {}", i, h).unwrap();
-    }
-    println!("Wrote uplift_noise_heights.txt");
+    let dem = rasterize_barycentric(
+        &output.points,
+        &output.triangles,
+        &output.heights,
+        output.domain_width,
+        output.domain_height,
+        512,
+        512,
+    );
+    let bitmap = render_shaded_terrain(&output, &dem, 512, 512, &RenderConfig::default());
+    write_image("output/uplift_noise.png", &bitmap);
+    write_obj(
+        "output/uplift_noise.obj",
+        &output.points,
+        &output.heights,
+        &output.triangles,
+    );
+    println!("Wrote output/uplift_noise.png and output/uplift_noise.obj");
 }

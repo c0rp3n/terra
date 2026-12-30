@@ -10,10 +10,10 @@ pub mod vec;
 
 pub use bitmap::Bitmap;
 pub use directed_edge::DirectedEdge;
-pub use flow_graph::{FlowGraph, NODE_LAKE, NODE_EXTERNAL};
+pub use flow_graph::{FlowGraph, FlowRouting, NODE_EXTERNAL, NODE_LAKE};
 pub use hash_grid::HashGrid;
 pub use rect::Rect;
 pub use triangle::{Triangle, INVALID_NODE, INVALID_TRIANGLE};
 pub use undirected_edge::UndirectedEdge;
 pub use undirected_graph::UndirectedGraph;
-pub use vec::{Vec2, Vec3, VecExt, Vec3Ext};
+pub use vec::{Vec2, Vec3, Vec3Ext, VecExt};

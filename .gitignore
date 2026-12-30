@@ -71,3 +71,6 @@ terra-cppcheck-build-dir/
 
 /target
 /refs
+/output
+/*_heights.txt
+/noise.png

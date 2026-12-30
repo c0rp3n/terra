@@ -51,6 +51,6 @@ fn main() {
     
     // Output final heights as heightfield image
     let final_heights = erosion.heights();
-    let raster = terra::heightfield::raster(width, height, 0.0, 20.0, final_heights);
+    let _raster = terra::heightfield::raster(width, height, 0.0, 20.0, final_heights);
     println!("Erosion complete. Final heightfield generated.");
 }

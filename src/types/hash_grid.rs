@@ -7,7 +7,7 @@ pub struct HashGrid {
     cell_size: f64,
     grid_width: usize,
     grid_height: usize,
-    grid: Vec<Vec<Option<usize>>>,
+    cells: Vec<Vec<usize>>,
 }
 
 impl HashGrid {
@@ -15,21 +15,20 @@ impl HashGrid {
     pub const CELL_EMPTY: usize = usize::MAX;
 
     pub fn new(width: usize, height: usize, radius: f64) -> Self {
-        let cell_size = radius * SQRT1_2;
-        let grid_width = ((width as f64) / cell_size).ceil() as usize + 1;
-        let grid_height = ((height as f64) / cell_size).ceil() as usize + 1;
-        
-        let mut grid = Vec::with_capacity(grid_width * grid_height);
-        for _ in 0..grid_width {
-            let row = vec![None; grid_height];
-            grid.push(row);
-        }
-        
+        Self::from_domain(width as f64, height as f64, radius)
+    }
+
+    pub fn from_domain(width: f64, height: f64, radius: f64) -> Self {
+        let cell_size = (radius * SQRT1_2).max(1e-9);
+        let grid_width = (width / cell_size).ceil().max(1.0) as usize + 1;
+        let grid_height = (height / cell_size).ceil().max(1.0) as usize + 1;
+        let cells = vec![Vec::new(); grid_width * grid_height];
+
         Self {
             cell_size,
             grid_width,
             grid_height,
-            grid,
+            cells,
         }
     }
 
@@ -45,54 +44,70 @@ impl HashGrid {
         self.grid_height
     }
 
-    fn cell_index(&self, p: &Vec2) -> (usize, usize) {
-        let x = (p[0] / self.cell_size) as i32;
-        let y = (p[1] / self.cell_size) as i32;
-        (x as usize, y as usize)
+    #[inline]
+    fn cell_coords(&self, p: &Vec2) -> Option<(usize, usize)> {
+        if p[0] < 0.0 || p[1] < 0.0 {
+            return None;
+        }
+        let cx = (p[0] / self.cell_size).floor() as usize;
+        let cy = (p[1] / self.cell_size).floor() as usize;
+        if cx < self.grid_width && cy < self.grid_height {
+            Some((cx, cy))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn flat_index(&self, cx: usize, cy: usize) -> usize {
+        cy * self.grid_width + cx
     }
 
     pub fn set(&mut self, p: &Vec2, index: usize) {
-        let (cx, cy) = self.cell_index(p);
-        if cx < self.grid_width && cy < self.grid_height {
-            self.grid[cx][cy] = Some(index);
+        if let Some((cx, cy)) = self.cell_coords(p) {
+            let idx = self.flat_index(cx, cy);
+            self.cells[idx].push(index);
         }
     }
 
     pub fn at(&self, p: &Vec2) -> usize {
-        let (cx, cy) = self.cell_index(p);
-        if cx < self.grid_width && cy < self.grid_height {
-            return self.grid[cx][cy].unwrap_or(Self::CELL_EMPTY);
+        if let Some((cx, cy)) = self.cell_coords(p) {
+            let idx = self.flat_index(cx, cy);
+            return self.cells[idx].last().copied().unwrap_or(Self::CELL_EMPTY);
         }
         Self::CELL_EMPTY
     }
 
     pub fn is_cell_empty(&self, p: &Vec2) -> bool {
-        let (cx, cy) = self.cell_index(p);
-        if cx < self.grid_width && cy < self.grid_height {
-            return self.grid[cx][cy].is_none();
+        if let Some((cx, cy)) = self.cell_coords(p) {
+            let idx = self.flat_index(cx, cy);
+            return self.cells[idx].is_empty();
         }
         true
     }
 
     pub fn get_neighbours(&self, p: &Vec2, n: usize) -> Vec<usize> {
         let mut result = Vec::new();
-        let (cx, cy) = self.cell_index(p);
+        let cx_isize = (p[0] / self.cell_size).floor() as isize;
+        let cy_isize = (p[1] / self.cell_size).floor() as isize;
         let n_isize = n as isize;
-        let cx_isize = cx as isize;
-        let cy_isize = cy as isize;
-        
-        for dx in -n_isize..=n_isize {
-            for dy in -n_isize..=n_isize {
-                let nx = cx_isize + dx;
-                let ny = cy_isize + dy;
-                if nx >= 0 && ny >= 0 && (nx as usize) < self.grid_width && (ny as usize) < self.grid_height {
-                    if let Some(idx) = self.grid[nx as usize][ny as usize] {
-                        result.push(idx);
-                    }
-                }
+
+        let min_x = (cx_isize - n_isize).max(0) as usize;
+        let max_x = ((cx_isize + n_isize).max(0) as usize).min(self.grid_width.saturating_sub(1));
+        let min_y = (cy_isize - n_isize).max(0) as usize;
+        let max_y = ((cy_isize + n_isize).max(0) as usize).min(self.grid_height.saturating_sub(1));
+
+        if min_x > max_x || min_y > max_y {
+            return result;
+        }
+
+        for ny in min_y..=max_y {
+            let row_offset = ny * self.grid_width;
+            for nx in min_x..=max_x {
+                result.extend_from_slice(&self.cells[row_offset + nx]);
             }
         }
-        
+
         result
     }
 }

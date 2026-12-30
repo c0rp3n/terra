@@ -1,16 +1,20 @@
 use crate::noise::SdNoise;
 
-/// Uplift pattern trait - generates a heightmap of uplift rates
-/// The heightmap is sampled at each point's location to determine uplift rate
+/// Uplift pattern trait - generates a 2D grid of tectonic uplift rates `U(x, y)` (`m / year`).
 pub trait Uplift {
     fn generate(&self, width: usize, height: usize) -> Vec<f64>;
 }
 
-/// Sample an uplift map at a given point using bilinear interpolation
+/// Sample an uplift map in map-grid coordinates `[0, width - 1] x [0, height - 1]` via bilinear interpolation.
 pub fn sample_uplift_map(map: &[f64], width: usize, height: usize, x: f64, y: f64) -> f64 {
-    // Clamp to map bounds
-    let x = x.clamp(0.0, (width - 1) as f64);
-    let y = y.clamp(0.0, (height - 1) as f64);
+    if map.is_empty() || width == 0 || height == 0 {
+        return 0.0;
+    }
+
+    let max_x = (width - 1) as f64;
+    let max_y = (height - 1) as f64;
+    let x = x.clamp(0.0, max_x);
+    let y = y.clamp(0.0, max_y);
 
     let x0 = x.floor() as usize;
     let y0 = y.floor() as usize;
@@ -20,7 +24,6 @@ pub fn sample_uplift_map(map: &[f64], width: usize, height: usize, x: f64, y: f6
     let fx = x - x0 as f64;
     let fy = y - y0 as f64;
 
-    // Bilinear interpolation
     let v00 = map[y0 * width + x0];
     let v10 = map[y0 * width + x1];
     let v01 = map[y1 * width + x0];
@@ -31,7 +34,49 @@ pub fn sample_uplift_map(map: &[f64], width: usize, height: usize, x: f64, y: f6
     v0 + (v1 - v0) * fy
 }
 
-/// Constant uniform uplift everywhere
+/// Sample an uplift map of dimensions `(map_width, map_height)` at physical domain coordinates
+/// `(x, y)` inside `[0, domain_width] x [0, domain_height]`.
+pub fn sample_uplift_normalized(
+    map: &[f64],
+    map_width: usize,
+    map_height: usize,
+    x: f64,
+    y: f64,
+    domain_width: f64,
+    domain_height: f64,
+) -> f64 {
+    let u = if domain_width > 0.0 {
+        (x / domain_width).clamp(0.0, 1.0) * (map_width.saturating_sub(1) as f64)
+    } else {
+        0.0
+    };
+    let v = if domain_height > 0.0 {
+        (y / domain_height).clamp(0.0, 1.0) * (map_height.saturating_sub(1) as f64)
+    } else {
+        0.0
+    };
+    sample_uplift_map(map, map_width, map_height, u, v)
+}
+
+/// Zero tectonic uplift (`u(p) = 0`), used for pure stream-power erosion on existing terrains
+/// (Cordonnier et al. 2016, Sec. 6.4, Figs. 14 & 15).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ZeroUplift;
+
+impl ZeroUplift {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Uplift for ZeroUplift {
+    fn generate(&self, width: usize, height: usize) -> Vec<f64> {
+        vec![0.0; width * height]
+    }
+}
+
+/// Constant uniform uplift across the entire domain (Paper Fig. 13 top-left).
+#[derive(Debug, Clone, Copy)]
 pub struct ConstantUplift {
     rate: f64,
 }
@@ -48,7 +93,8 @@ impl Uplift for ConstantUplift {
     }
 }
 
-/// Noise-driven uplift (fault lines)
+/// Multi-octave smooth Perlin fBm uplift (`[0, rate]`).
+#[derive(Debug, Clone, Copy)]
 pub struct NoiseUplift {
     rate: f64,
     seed: i32,
@@ -57,7 +103,11 @@ pub struct NoiseUplift {
 
 impl NoiseUplift {
     pub fn new(rate: f64, seed: i32, noise_scale: f64) -> Self {
-        Self { rate, seed, noise_scale }
+        Self {
+            rate,
+            seed,
+            noise_scale,
+        }
     }
 }
 
@@ -67,7 +117,14 @@ impl Uplift for NoiseUplift {
         let mut map = Vec::with_capacity(width * height);
         for y in 0..height {
             for x in 0..width {
-                let factor = 1.0 + noise.get(x as f64 * self.noise_scale, y as f64 * self.noise_scale);
+                let n = noise.fbm2d(
+                    x as f64 * self.noise_scale,
+                    y as f64 * self.noise_scale,
+                    4,
+                    2.0,
+                    0.5,
+                );
+                let factor = (0.5 + 0.65 * n).clamp(0.0, 1.0);
                 map.push(self.rate * factor);
             }
         }
@@ -75,17 +132,47 @@ impl Uplift for NoiseUplift {
     }
 }
 
-/// Disc-shaped uplift (bump at center)
+/// Disc-shaped uplift centered at `(center_x, center_y)` in uplift-map pixel coordinates
+/// (Paper Fig. 13 top-right).
+#[derive(Debug, Clone, Copy)]
 pub struct DiscUplift {
     rate: f64,
     center_x: f64,
     center_y: f64,
     radius: f64,
+    uniform_interior: bool,
+    background_rate: f64,
 }
 
 impl DiscUplift {
+    /// Smooth radially decaying disc uplift (`rate * (1 - r/R)^2` inside `radius`).
     pub fn new(rate: f64, center_x: f64, center_y: f64, radius: f64) -> Self {
-        Self { rate, center_x, center_y, radius }
+        Self {
+            rate,
+            center_x,
+            center_y,
+            radius,
+            uniform_interior: false,
+            background_rate: 0.0,
+        }
+    }
+
+    /// Piece-wise constant circular uplift disc matching Paper Fig. 13 top-right thumbnail.
+    pub fn uniform_disc(
+        rate: f64,
+        center_x: f64,
+        center_y: f64,
+        radius: f64,
+        background_rate: f64,
+    ) -> Self {
+        Self {
+            rate,
+            center_x,
+            center_y,
+            radius,
+            uniform_interior: true,
+            background_rate,
+        }
     }
 }
 
@@ -98,10 +185,17 @@ impl Uplift for DiscUplift {
                 let dy = y as f64 - self.center_y;
                 let dist = (dx * dx + dy * dy).sqrt();
                 if dist < self.radius {
-                    let factor = 1.0 - (dist / self.radius);
-                    map.push(self.rate * factor * factor);
+                    if self.uniform_interior {
+                        map.push(self.rate);
+                    } else {
+                        let factor = 1.0 - (dist / self.radius);
+                        map.push(
+                            self.background_rate
+                                + (self.rate - self.background_rate) * factor * factor,
+                        );
+                    }
                 } else {
-                    map.push(0.0);
+                    map.push(self.background_rate);
                 }
             }
         }
@@ -109,10 +203,11 @@ impl Uplift for DiscUplift {
     }
 }
 
-/// Smooth linear gradient uplift (0 to 1 along one axis)
+/// Smooth linear gradient uplift (`0` to `rate` along `axis`: `0 = x`, `1 = y`, Paper Fig. 13 bottom-left).
+#[derive(Debug, Clone, Copy)]
 pub struct SmoothUplift {
     rate: f64,
-    axis: u8, // 0 = x, 1 = y
+    axis: u8,
 }
 
 impl SmoothUplift {
@@ -124,12 +219,14 @@ impl SmoothUplift {
 impl Uplift for SmoothUplift {
     fn generate(&self, width: usize, height: usize) -> Vec<f64> {
         let mut map = Vec::with_capacity(width * height);
+        let denom_x = (width.saturating_sub(1).max(1)) as f64;
+        let denom_y = (height.saturating_sub(1).max(1)) as f64;
         for y in 0..height {
             for x in 0..width {
                 let factor = if self.axis == 0 {
-                    x as f64 / (width - 1) as f64
+                    x as f64 / denom_x
                 } else {
-                    y as f64 / (height - 1) as f64
+                    y as f64 / denom_y
                 };
                 map.push(self.rate * factor);
             }
@@ -138,7 +235,8 @@ impl Uplift for SmoothUplift {
     }
 }
 
-/// Piecewise banded uplift (stepped bands)
+/// Piecewise stepped uplift bands along `axis` (Paper Fig. 13 bottom-right).
+#[derive(Debug, Clone, Copy)]
 pub struct PiecewiseUplift {
     rate: f64,
     axis: u8,
@@ -147,29 +245,40 @@ pub struct PiecewiseUplift {
 
 impl PiecewiseUplift {
     pub fn new(rate: f64, axis: u8, bands: usize) -> Self {
-        Self { rate, axis, bands }
+        Self {
+            rate,
+            axis,
+            bands: bands.max(1),
+        }
     }
 }
 
 impl Uplift for PiecewiseUplift {
     fn generate(&self, width: usize, height: usize) -> Vec<f64> {
         let mut map = Vec::with_capacity(width * height);
+        let denom_x = (width.saturating_sub(1).max(1)) as f64;
+        let denom_y = (height.saturating_sub(1).max(1)) as f64;
+        let b_count = self.bands as f64;
+
         for y in 0..height {
             for x in 0..width {
                 let coord = if self.axis == 0 {
-                    x as f64 / (width - 1) as f64
+                    x as f64 / denom_x
                 } else {
-                    y as f64 / (height - 1) as f64
+                    y as f64 / denom_y
                 };
-                let band = (coord * self.bands as f64).floor() / self.bands as f64;
-                map.push(self.rate * band);
+                // Equal-width bands spanning (1/bands) ..= 1.0 (or 0 ..= 1 when bands > 1)
+                let idx = (coord * b_count).floor().clamp(0.0, b_count - 1.0);
+                let factor = (idx + 1.0) / b_count;
+                map.push(self.rate * factor);
             }
         }
         map
     }
 }
 
-/// User-provided custom uplift map
+/// User-provided custom uplift map.
+#[derive(Debug, Clone)]
 pub struct CustomUplift {
     map: Vec<f64>,
     _width: usize,
@@ -178,8 +287,15 @@ pub struct CustomUplift {
 
 impl CustomUplift {
     pub fn new(width: usize, height: usize, map: Vec<f64>) -> Self {
-        assert!(map.len() == width * height, "map size must match width*height");
-        Self { map, _width: width, _height: height }
+        assert!(
+            map.len() == width * height,
+            "map size must match width*height"
+        );
+        Self {
+            map,
+            _width: width,
+            _height: height,
+        }
     }
 }
 

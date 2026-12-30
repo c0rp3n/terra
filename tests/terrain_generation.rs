@@ -38,7 +38,7 @@ fn test_flow_routing_produces_valid_drainage_areas() {
     
     let triangles = triangulate(&points);
     let mut graph = terra::types::UndirectedGraph::new_undirected();
-    for i in 0..points.len() {
+    for _ in 0..points.len() {
         graph.add_node(());
     }
     for t in &triangles {
