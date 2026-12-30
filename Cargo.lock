@@ -811,6 +811,7 @@ dependencies = [
 name = "terra"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "criterion",
  "delaunator",
  "nalgebra",
@@ -818,6 +819,8 @@ dependencies = [
  "png",
  "rand",
  "rayon",
+ "serde",
+ "serde_json",
  "tiff",
 ]
 

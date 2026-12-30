@@ -2,29 +2,81 @@
     <img src="info/terra-banner.png">
 </p>
 <p align="center">
-    <a href="https://travis-ci.org/open-terra/terra">
-        <img src="https://img.shields.io/travis/open-terra/terra/master.svg?label=Travis&style=flat-square&logo=travis" alt="Travis Build Status">
-    </a>
-    <a href="https://ci.appveyor.com/project/C0RP3N/terra">
-        <img src="https://img.shields.io/appveyor/ci/C0RP3N/terra/master.svg?label=AppVeyor&style=flat-square&logo=appveyor" alt="Appveyor Build Status">
-    </a>
-    <br>
-    <strong>A opensource terrain generation / simulation library.</strong>
+    <strong>An open-source large-scale terrain generation and geomorphological erosion simulation library & CLI in Rust.</strong>
 </p>
 
-Terra is a open source terrain generation / simulation library written in C++,
-it is devolped as part of a cross platform solution for creating and authoring
-virtual terrains.
+`terra` implements the coupled tectonic uplift, implicit fluvial stream-power incision, lake overflow pass routing, and thermal talus erosion model of **Cordonnier et al. (2016)** (*Large Scale Terrain Generation from Tectonic Uplift and Fluvial Erosion*, Eurographics 2016), accelerated across multi-core CPUs with `rayon` while maintaining strict thread-count determinism.
 
-## Status
+## Command-Line Interface (`terra`)
 
-This project is still under active development and has not yet reached a stable
-version until v1.0.
-So when using this code currently expect random segfaults and dragons.
+Build and run the `terra` CLI via Cargo:
+
+```bash
+cargo build --release --bin terra
+```
+
+### Subcommands
+
+- **`terra generate`** — Simulate mountain range formation from procedural or user-painted tectonic uplift maps:
+  ```bash
+  # Run the Cordonnier (2016) cordillera preset at ~40,000 sample nodes across 8 worker jobs
+  terra -j 8 generate --preset cordillera --samples 40000 \
+      --raster-size 1024 --style alpine \
+      -o output/cordillera.png \
+      --heightmap output/cordillera_dem16.tiff \
+      --obj output/cordillera.obj \
+      --save-graph output/cordillera_graph.json
+
+  # Custom 60x60 km continent driven by a painted 16-bit uplift image with 3D Perlin rock strength
+  terra generate --size-km 60 --min-distance 250 \
+      --uplift-image my_uplift.png --uplift-rate 0.0005 --target-height 2400 \
+      --thermal noise3d --min-angle 8 --max-angle 54 \
+      --iterations 220 --snapshots 10,50,220 \
+      -o output/custom_range.png
+  ```
+
+- **`terra erode`** — Carve realistic river drainage networks, lakes, and stratified canyon walls into an existing heightmap or procedural fractal terrain without tectonic uplift (Paper Sec. 6.4):
+  ```bash
+  # Erode an existing heightmap with stratified canyon rock bands
+  terra erode --input plateau.png --elevation-scale 1400 \
+      --samples 30000 --iterations 25 --dt 40000 \
+      --thermal stratified --talus-angle 22 --cliff-angle 68 --band-height 150 \
+      -o output/canyon_shaded.png --heightmap output/canyon_eroded.png
+
+  # Erode a procedural fBm mountain terrain
+  terra erode --fractal --amplitude 1600 --iterations 12 -o output/fractal_eroded.png
+  ```
+
+- **`terra render`** — Re-rasterize (`barycentric` or `gaussian` kernel), re-style (`cartographic` or `alpine`), and export a saved stream-graph `.json` to PNG, 8/16-bit DEM PNG/TIFF, or Wavefront `.obj` (`delaunay` or regular `dem` grid) in milliseconds without re-running the solver:
+  ```bash
+  terra render --input output/cordillera_graph.json \
+      --dem-method gaussian --raster-size 2048 --style cartographic \
+      -o output/cordillera_gaussian.png --obj output/cordillera_grid.obj --obj-mode dem
+  ```
+
+- **`terra uplift`** — Synthesize procedural tectonic uplift or noise maps (`constant`, `noise`, `disc`, `smooth`, `piecewise`, `ridge`, `graben`, `fbm`, `ridged`, `billowy`, `erosive`) as 8-bit or 16-bit PNG/TIFF images:
+  ```bash
+  terra uplift --pattern ridge --width 1024 --height 1024 --bit-depth 16 -o my_uplift.png
+  ```
+
+- **`terra presets`** — List all built-in Cordonnier et al. (2016) presets or export one to a JSON configuration file (`--config`):
+  ```bash
+  terra presets
+  terra presets --export summit-cliffs -o summit_cliffs.json
+  terra generate --config summit_cliffs.json --samples 50000 -o output/summit.png
+  ```
+
+## Benchmarks & Tests
+
+```bash
+cargo test --release
+cargo bench --bench erosion
+```
 
 ## License
 
 [GPLv3](LICENSE.md)
 
 ## References
-- Guillaume Cordonnier, Jean Braun, Marie-Paule Cani, Bedrich Benes, Eric Galin, et al.. Large ScaleTerrain Generation from Tectonic Uplift and Fluvial Erosion. Computer Graphics Forum, Wiley,2016, Proc. EUROGRAPHICS 2016, 35 (2), pp.165-175. 10.1111/cgf.12820. hal-01262376
+- Guillaume Cordonnier, Jean Braun, Marie-Paule Cani, Bedrich Benes, Éric Galin, Adrien Peytavie, and Éric Guérin. *Large Scale Terrain Generation from Tectonic Uplift and Fluvial Erosion*. Computer Graphics Forum (Proc. EUROGRAPHICS 2016), 35(2), pp. 165–175. `10.1111/cgf.12820` (`hal-01262376`).
+- Jean Braun and Sean D. Willett. *A very efficient O(N), implicit and parallel method to solve the stream power equation governing fluvial incision and landscape evolution*. Geomorphology, 180, pp. 170–179, 2013.
