@@ -26,6 +26,7 @@ fn main() -> ExitCode {
     let result = match matches.subcommand() {
         Some(("generate", sub)) => commands::run_generate_or_erode(sub, false, quiet),
         Some(("erode", sub)) => commands::run_generate_or_erode(sub, true, quiet),
+        Some(("glacial", sub)) => commands::run_glacial(sub, quiet),
         Some(("render", sub)) => commands::run_render(sub, quiet),
         Some(("uplift", sub)) => commands::run_uplift(sub, quiet),
         Some(("presets", sub)) => commands::run_presets(sub, quiet),

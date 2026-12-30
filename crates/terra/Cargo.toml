@@ -14,6 +14,7 @@ terra-mesh.workspace = true
 terra-hydrology.workspace = true
 terra-hydraulic.workspace = true
 terra-erosion.workspace = true
+terra-glacial.workspace = true
 terra-sim.workspace = true
 terra-render.workspace = true
 terra-io.workspace = true

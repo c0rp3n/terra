@@ -541,3 +541,386 @@ fn draw_soft_segment(
         }
     }
 }
+
+/// Options for rendering a regular-grid glacial terrain (`bedrock`, `ice_thickness`, optional
+/// depression-filled lake surface `filled_bedrock`, and `drainage_area`) into a shaded RGB `Bitmap`.
+#[derive(Debug, Clone)]
+pub struct GlacialRenderConfig {
+    pub style: TerrainColorStyle,
+    pub vertical_exaggeration: f64,
+    pub max_elevation_override: Option<f64>,
+    /// Render translucent hillshaded 3D glacier ice surfaces where `h > min_ice_render_thickness`.
+    pub show_ice: bool,
+    /// Minimum ice thickness in meters to render as active glacier cover (default: `1.0` m).
+    pub min_ice_render_thickness: f64,
+    /// Render overdeepened glacial tarns and valley lakes (`filled_bedrock - bedrock > 0.35 m`).
+    pub show_lakes: bool,
+    /// Render proglacial and ice-free drainage channels weighted by `ln(A)`.
+    pub show_rivers: bool,
+    /// Minimum drainage area (as a multiple of `dx^2`) to render proglacial rivers.
+    pub river_area_cell_multiple: f64,
+}
+
+impl Default for GlacialRenderConfig {
+    fn default() -> Self {
+        Self {
+            style: TerrainColorStyle::AlpineHypsometric,
+            vertical_exaggeration: 2.0,
+            max_elevation_override: None,
+            show_ice: true,
+            min_ice_render_thickness: 1.0,
+            show_lakes: true,
+            show_rivers: true,
+            river_area_cell_multiple: 65.0,
+        }
+    }
+}
+
+/// Render a regular `nx * ny` glacial simulation state (resampled bilinearly to `raster_width * raster_height`)
+/// with bedrock hillshading, overdeepened tarns/lakes, proglacial rivers, and 3D hillshaded glacier ice.
+#[allow(clippy::too_many_arguments)]
+pub fn render_glacial_terrain(
+    bedrock: &[f64],
+    ice_thickness: &[f64],
+    filled_bedrock: Option<&[f64]>,
+    drainage_area: Option<&[f64]>,
+    nx: usize,
+    ny: usize,
+    dx: f64,
+    raster_width: usize,
+    raster_height: usize,
+    config: &GlacialRenderConfig,
+) -> Bitmap {
+    let n_grid = nx * ny;
+    assert_eq!(bedrock.len(), n_grid);
+    assert_eq!(ice_thickness.len(), n_grid);
+    if let Some(fb) = filled_bedrock {
+        assert_eq!(fb.len(), n_grid);
+    }
+    if let Some(da) = drainage_area {
+        assert_eq!(da.len(), n_grid);
+    }
+
+    let total_pixels = raster_width * raster_height;
+    let mut rgb = vec![0u8; total_pixels * 3];
+    if total_pixels == 0 || nx < 2 || ny < 2 {
+        return Bitmap::new(raster_width, raster_height, 8, 3, rgb);
+    }
+
+    // Resample bedrock, ice, and optional lake depth onto `(raster_width, raster_height)`
+    let z_dem = resample_grid_bilinear(bedrock, nx, ny, raster_width, raster_height);
+    let h_dem = resample_grid_bilinear(ice_thickness, nx, ny, raster_width, raster_height);
+    let lake_wl_dem = filled_bedrock.map(|fb| resample_grid_bilinear(fb, nx, ny, raster_width, raster_height));
+
+    let (raw_min, raw_max) = z_dem
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    let min_h = raw_min.min(0.0);
+    let max_h = config
+        .max_elevation_override
+        .unwrap_or(raw_max)
+        .max(min_h + 1.0);
+
+    let domain_w = ((nx - 1) as f64) * dx;
+    let domain_h = ((ny - 1) as f64) * dx;
+    let r_dx = domain_w / (raster_width.saturating_sub(1).max(1) as f64);
+    let r_dy = domain_h / (raster_height.saturating_sub(1).max(1) as f64);
+
+    // NW Sun direction
+    let lx = -0.516;
+    let ly = -0.516;
+    let lz = 0.683;
+
+    // 1. Base hillshaded bedrock + optional overdeepened glacial lakes/tarns (Fig. 7)
+    let lake_ref = lake_wl_dem.as_deref();
+    let shade_bedrock_row = |py: usize, row_rgb: &mut [u8]| {
+        let y_prev = py.saturating_sub(1);
+        let y_next = (py + 1).min(raster_height - 1);
+        let span_y = ((y_next - y_prev).max(1) as f64) * r_dy;
+
+        for px in 0..raster_width {
+            let x_prev = px.saturating_sub(1);
+            let x_next = (px + 1).min(raster_width - 1);
+            let span_x = ((x_next - x_prev).max(1) as f64) * r_dx;
+
+            let idx_p = py * raster_width + px;
+            let dz_dx = (z_dem[py * raster_width + x_next] - z_dem[py * raster_width + x_prev]) / span_x;
+            let dz_dy = (z_dem[y_next * raster_width + px] - z_dem[y_prev * raster_width + px]) / span_y;
+
+            let nx_v = -config.vertical_exaggeration * dz_dx;
+            let ny_v = -config.vertical_exaggeration * dz_dy;
+            let norm = (nx_v * nx_v + ny_v * ny_v + 1.0).sqrt();
+            let lambert = ((nx_v * lx + ny_v * ly + lz) / norm).max(0.0);
+            let shade = (0.30 + 0.80 * lambert).clamp(0.16, 1.12);
+
+            let z_val = z_dem[idx_p];
+            let t = ((z_val - min_h) / (max_h - min_h)).clamp(0.0, 1.0);
+            let base = sample_palette(config.style, t);
+
+            let mut r = (base.0 * shade).clamp(0.0, 255.0);
+            let mut g = (base.1 * shade).clamp(0.0, 255.0);
+            let mut b = (base.2 * shade).clamp(0.0, 255.0);
+
+            // Overlay overdeepened tarn / valley lake where ice does not cover the basin
+            if config.show_lakes {
+                if let Some(wl) = lake_ref {
+                    let depth = wl[idx_p] - z_val;
+                    let ice_here = if config.show_ice { h_dem[idx_p] } else { 0.0 };
+                    if depth > 0.45 && ice_here <= config.min_ice_render_thickness {
+                        let d_norm = (depth / 25.0).clamp(0.0, 1.0);
+                        let alpha = (0.62 + 0.32 * d_norm).clamp(0.60, 0.94);
+                        let lr = 56.0 - 22.0 * d_norm;
+                        let lg = 142.0 - 38.0 * d_norm;
+                        let lb = 186.0 - 24.0 * d_norm;
+                        r = (1.0 - alpha) * r + alpha * lr;
+                        g = (1.0 - alpha) * g + alpha * lg;
+                        b = (1.0 - alpha) * b + alpha * lb;
+                    }
+                }
+            }
+
+            let out = px * 3;
+            row_rgb[out] = r.round() as u8;
+            row_rgb[out + 1] = g.round() as u8;
+            row_rgb[out + 2] = b.round() as u8;
+        }
+    };
+
+    if total_pixels >= PAR_PIXEL_THRESHOLD {
+        rgb.par_chunks_mut(raster_width * 3)
+            .enumerate()
+            .for_each(|(py, row_rgb)| shade_bedrock_row(py, row_rgb));
+    } else {
+        for (py, row_rgb) in rgb.chunks_mut(raster_width * 3).enumerate() {
+            shade_bedrock_row(py, row_rgb);
+        }
+    }
+
+    // 2. Optional proglacial & ice-free river network overlay
+    if config.show_rivers {
+        if let Some(da) = drainage_area {
+            overlay_grid_rivers(
+                bedrock,
+                filled_bedrock,
+                ice_thickness,
+                da,
+                nx,
+                ny,
+                dx,
+                raster_width,
+                raster_height,
+                config,
+                &mut rgb,
+            );
+        }
+    }
+
+    // 3. Optional hillshaded 3D glacier ice surface `s = z + h`
+    if config.show_ice {
+        let min_ice = config.min_ice_render_thickness.max(0.05);
+        let shade_ice_row = |py: usize, row_rgb: &mut [u8]| {
+            let y_prev = py.saturating_sub(1);
+            let y_next = (py + 1).min(raster_height - 1);
+            let span_y = ((y_next - y_prev).max(1) as f64) * r_dy;
+
+            for px in 0..raster_width {
+                let idx_p = py * raster_width + px;
+                let h_val = h_dem[idx_p];
+                if h_val <= min_ice {
+                    continue;
+                }
+
+                let x_prev = px.saturating_sub(1);
+                let x_next = (px + 1).min(raster_width - 1);
+                let span_x = ((x_next - x_prev).max(1) as f64) * r_dx;
+
+                let s_xp = z_dem[py * raster_width + x_next] + h_dem[py * raster_width + x_next];
+                let s_xm = z_dem[py * raster_width + x_prev] + h_dem[py * raster_width + x_prev];
+                let s_yp = z_dem[y_next * raster_width + px] + h_dem[y_next * raster_width + px];
+                let s_ym = z_dem[y_prev * raster_width + px] + h_dem[y_prev * raster_width + px];
+
+                let ds_dx = (s_xp - s_xm) / span_x;
+                let ds_dy = (s_yp - s_ym) / span_y;
+
+                let nx_v = -config.vertical_exaggeration * ds_dx;
+                let ny_v = -config.vertical_exaggeration * ds_dy;
+                let norm = (nx_v * nx_v + ny_v * ny_v + 1.0).sqrt();
+                let lambert = ((nx_v * lx + ny_v * ly + lz) / norm).max(0.0);
+                let ice_shade = (0.48 + 0.58 * lambert).clamp(0.32, 1.06);
+
+                // Transition from cyan-tinted glacier tongue ice at thin margins to bright snow-ice on thick domes
+                let depth_t = ((h_val - min_ice) / 85.0).clamp(0.0, 1.0);
+                let ice_r = (176.0 + 68.0 * depth_t) * ice_shade;
+                let ice_g = (218.0 + 30.0 * depth_t) * ice_shade;
+                let ice_b = (244.0 + 11.0 * depth_t) * ice_shade;
+
+                let alpha = (0.42 + 0.54 * ((h_val - min_ice) / 18.0).clamp(0.0, 1.0)).clamp(0.40, 0.96);
+                let out = px * 3;
+                row_rgb[out] = ((1.0 - alpha) * (row_rgb[out] as f64) + alpha * ice_r.clamp(0.0, 255.0)).round() as u8;
+                row_rgb[out + 1] = ((1.0 - alpha) * (row_rgb[out + 1] as f64) + alpha * ice_g.clamp(0.0, 255.0)).round() as u8;
+                row_rgb[out + 2] = ((1.0 - alpha) * (row_rgb[out + 2] as f64) + alpha * ice_b.clamp(0.0, 255.0)).round() as u8;
+            }
+        };
+
+        if total_pixels >= PAR_PIXEL_THRESHOLD {
+            rgb.par_chunks_mut(raster_width * 3)
+                .enumerate()
+                .for_each(|(py, row_rgb)| shade_ice_row(py, row_rgb));
+        } else {
+            for (py, row_rgb) in rgb.chunks_mut(raster_width * 3).enumerate() {
+                shade_ice_row(py, row_rgb);
+            }
+        }
+    }
+
+    Bitmap::new(raster_width, raster_height, 8, 3, rgb)
+}
+
+fn resample_grid_bilinear(
+    grid: &[f64],
+    nx: usize,
+    ny: usize,
+    rw: usize,
+    rh: usize,
+) -> Vec<f64> {
+    if nx == rw && ny == rh {
+        return grid.to_vec();
+    }
+    let total = rw * rh;
+    let mut out = vec![0.0; total];
+    let scale_x = (nx.saturating_sub(1) as f64) / (rw.saturating_sub(1).max(1) as f64);
+    let scale_y = (ny.saturating_sub(1) as f64) / (rh.saturating_sub(1).max(1) as f64);
+
+    let interp_row = |py: usize, row_out: &mut [f64]| {
+        let fy = py as f64 * scale_y;
+        let y0 = (fy.floor() as usize).min(ny - 1);
+        let y1 = (y0 + 1).min(ny - 1);
+        let ty = fy - (y0 as f64);
+
+        for (px, cell) in row_out.iter_mut().enumerate() {
+            let fx = px as f64 * scale_x;
+            let x0 = (fx.floor() as usize).min(nx - 1);
+            let x1 = (x0 + 1).min(nx - 1);
+            let tx = fx - (x0 as f64);
+
+            let v00 = grid[y0 * nx + x0];
+            let v10 = grid[y0 * nx + x1];
+            let v01 = grid[y1 * nx + x0];
+            let v11 = grid[y1 * nx + x1];
+
+            let top = v00 + tx * (v10 - v00);
+            let bot = v01 + tx * (v11 - v01);
+            *cell = top + ty * (bot - top);
+        }
+    };
+
+    if total >= PAR_PIXEL_THRESHOLD {
+        out.par_chunks_mut(rw)
+            .enumerate()
+            .for_each(|(py, row_out)| interp_row(py, row_out));
+    } else {
+        for (py, row_out) in out.chunks_mut(rw).enumerate() {
+            interp_row(py, row_out);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn overlay_grid_rivers(
+    bedrock: &[f64],
+    filled_bedrock: Option<&[f64]>,
+    ice: &[f64],
+    drainage_area: &[f64],
+    nx: usize,
+    ny: usize,
+    dx: f64,
+    rw: usize,
+    rh: usize,
+    config: &GlacialRenderConfig,
+    rgb: &mut [u8],
+) {
+    let cell_area = dx * dx;
+    let min_area = (config.river_area_cell_multiple * cell_area).max(cell_area * 12.0);
+    let max_area = drainage_area
+        .iter()
+        .copied()
+        .fold(min_area * 2.0, f64::max);
+    let log_min = min_area.ln();
+    let log_span = (max_area.ln() - log_min).max(1.0);
+
+    let scale_x = (rw.saturating_sub(1).max(1) as f64) / (nx.saturating_sub(1).max(1) as f64);
+    let scale_y = (rh.saturating_sub(1).max(1) as f64) / (ny.saturating_sub(1).max(1) as f64);
+
+    let d8 = [
+        (-1isize, 0isize, 1.0),
+        (1, 0, 1.0),
+        (0, -1, 1.0),
+        (0, 1, 1.0),
+        (-1, -1, std::f64::consts::SQRT_2),
+        (1, -1, std::f64::consts::SQRT_2),
+        (-1, 1, std::f64::consts::SQRT_2),
+        (1, 1, std::f64::consts::SQRT_2),
+    ];
+
+    let routing_surface = filled_bedrock.unwrap_or(bedrock);
+    let mut segments: Vec<(usize, usize, f64)> = Vec::new();
+    for iy in 1..(ny - 1) {
+        for ix in 1..(nx - 1) {
+            let idx = iy * nx + ix;
+            let area = drainage_area[idx];
+            if area < min_area {
+                continue;
+            }
+            if config.show_ice && ice[idx] > config.min_ice_render_thickness {
+                continue;
+            }
+            // Do not draw river centerlines across open lake/tarn surfaces
+            if config.show_lakes {
+                if let Some(fb) = filled_bedrock {
+                    if fb[idx] - bedrock[idx] > 0.45 {
+                        continue;
+                    }
+                }
+            }
+            let z_c = routing_surface[idx];
+            let mut best_target = None;
+            let mut best_slope = 0.0_f64;
+            for &(ox, oy, dist_s) in &d8 {
+                let n_idx = ((iy as isize + oy) as usize) * nx + ((ix as isize + ox) as usize);
+                let dh = z_c - routing_surface[n_idx];
+                if dh > 0.0 {
+                    let s = dh / (dist_s * dx);
+                    if s > best_slope {
+                        best_slope = s;
+                        best_target = Some(n_idx);
+                    }
+                }
+            }
+            if best_slope <= 5.0e-4 {
+                continue;
+            }
+            if let Some(target) = best_target {
+                segments.push((idx, target, area));
+            }
+        }
+    }
+
+    segments.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+
+    for (src, dst, area) in segments {
+        let strength = ((area.ln() - log_min) / log_span).clamp(0.0, 1.0);
+        let radius_px = 0.40 + 1.35 * strength.powf(0.85);
+        let alpha_max = (0.35 + 0.55 * strength).clamp(0.32, 0.92);
+        let river_rgb = (
+            62.0 - 20.0 * strength,
+            130.0 - 24.0 * strength,
+            194.0 - 14.0 * strength,
+        );
+        let p0 = Vec2::new((src % nx) as f64 * scale_x, (src / nx) as f64 * scale_y);
+        let p1 = Vec2::new((dst % nx) as f64 * scale_x, (dst / nx) as f64 * scale_y);
+        draw_soft_segment(rgb, rw, rh, p0, p1, radius_px, alpha_max, river_rgb);
+    }
+}

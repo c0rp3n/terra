@@ -1,15 +1,22 @@
-use crate::presets::{build_canyon_plateau_heightmap, build_graben_uplift_map, build_ridge_fault_uplift_map, preset_config};
+use crate::presets::{
+    build_canyon_plateau_heightmap, build_glacial_cirque_peak_grid,
+    build_glacial_piedmont_front_grid, build_glacial_v_valley_mountain_grid,
+    build_graben_uplift_map, build_ridge_fault_uplift_map, glacial_preset_config, preset_config,
+};
 use clap::parser::ValueSource;
 use clap::ArgMatches;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use terra::io::{read_normalized_grid, HeightmapBitDepth};
+use terra::noise::SdNoise;
 use terra::{
-    ConstantUplift, CustomUplift, DiscUplift, FlowRouting, InitialHeights, NoiseUplift,
-    PiecewiseUplift, RenderConfig, SmoothUplift, StreamPowerEquation, TerrainColorStyle,
-    TerrainConfig, ThermalSlopeMode, Uplift, ZeroUplift,
+    ConstantUplift, CustomUplift, DiscUplift, ElaSchedule, FlowRouting, GlacialConfig,
+    GlacialRenderConfig, IceFlowModel, InitialHeights, NoiseUplift, PiecewiseUplift, RenderConfig,
+    SlidingMode, SmoothUplift, StreamPowerEquation, TerrainColorStyle, TerrainConfig,
+    ThermalSlopeMode, Uplift, ZeroUplift,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -906,4 +913,565 @@ fn parse_dimensions(raw: &str) -> Result<(usize, usize), String> {
         }
         Ok((s, s))
     }
+}
+
+// ============================================================================
+// Cordonnier et al. (2023) Glacial Erosion Job Configuration (`terra glacial`)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GlacialInitialReliefKind {
+    #[default]
+    AlpineValleys,
+    CirqueMassif,
+    PiedmontFront,
+    Fractal,
+    Heightmap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GlacialObjSurface {
+    #[default]
+    Bedrock,
+    IceSurface,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlacialInitialReliefSpec {
+    pub kind: GlacialInitialReliefKind,
+    pub amplitude: f64,
+    pub offset: f64,
+    pub frequency: f64,
+    pub octaves: u8,
+    pub persistence: f64,
+    pub image_path: Option<PathBuf>,
+}
+
+impl Default for GlacialInitialReliefSpec {
+    fn default() -> Self {
+        Self {
+            kind: GlacialInitialReliefKind::AlpineValleys,
+            amplitude: 2_850.0,
+            offset: 0.0,
+            frequency: 1.0 / 8_000.0,
+            octaves: 6,
+            persistence: 0.54,
+            image_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlacialRenderSpec {
+    pub raster_width: Option<usize>,
+    pub raster_height: Option<usize>,
+    pub style: ColorPalette,
+    pub vertical_exaggeration: f64,
+    pub max_elevation_override: Option<f64>,
+    pub show_ice: bool,
+    pub min_ice_render_thickness: f64,
+    pub show_lakes: bool,
+    pub show_rivers: bool,
+    pub river_area_cell_multiple: f64,
+    pub heightmap_bit_depth: u8,
+    pub obj_surface: GlacialObjSurface,
+}
+
+impl Default for GlacialRenderSpec {
+    fn default() -> Self {
+        Self {
+            raster_width: None,
+            raster_height: None,
+            style: ColorPalette::Alpine,
+            vertical_exaggeration: 2.0,
+            max_elevation_override: None,
+            show_ice: true,
+            min_ice_render_thickness: 1.0,
+            show_lakes: true,
+            show_rivers: true,
+            river_area_cell_multiple: 65.0,
+            heightmap_bit_depth: 16,
+            obj_surface: GlacialObjSurface::Bedrock,
+        }
+    }
+}
+
+impl GlacialRenderSpec {
+    pub fn resolved_dimensions(&self, nx: usize, ny: usize) -> (usize, usize) {
+        (
+            self.raster_width.unwrap_or(nx).max(2),
+            self.raster_height.unwrap_or(ny).max(2),
+        )
+    }
+
+    pub fn to_render_config(&self, show_ice_override: Option<bool>) -> GlacialRenderConfig {
+        GlacialRenderConfig {
+            style: match self.style {
+                ColorPalette::Cartographic => TerrainColorStyle::PaperCartographic,
+                ColorPalette::Alpine => TerrainColorStyle::AlpineHypsometric,
+            },
+            vertical_exaggeration: self.vertical_exaggeration,
+            max_elevation_override: self.max_elevation_override,
+            show_ice: show_ice_override.unwrap_or(self.show_ice),
+            min_ice_render_thickness: self.min_ice_render_thickness,
+            show_lakes: self.show_lakes,
+            show_rivers: self.show_rivers,
+            river_area_cell_multiple: self.river_area_cell_multiple,
+        }
+    }
+
+    pub fn bit_depth(&self) -> HeightmapBitDepth {
+        if self.heightmap_bit_depth == 8 {
+            HeightmapBitDepth::Bit8
+        } else {
+            HeightmapBitDepth::Bit16
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlacialJobConfig {
+    pub seed: i32,
+    pub initial_relief: GlacialInitialReliefSpec,
+    pub simulation: GlacialConfig,
+    pub render: GlacialRenderSpec,
+}
+
+impl Default for GlacialJobConfig {
+    fn default() -> Self {
+        glacial_preset_config("alpine-valley").unwrap_or(Self {
+            seed: 2023,
+            initial_relief: GlacialInitialReliefSpec::default(),
+            simulation: GlacialConfig::default(),
+            render: GlacialRenderSpec::default(),
+        })
+    }
+}
+
+impl GlacialJobConfig {
+    pub fn load_json(path: &Path) -> Result<Self, String> {
+        let file = File::open(path)
+            .map_err(|e| format!("Failed to open glacial config '{}': {e}", path.display()))?;
+        serde_json::from_reader(BufReader::new(file))
+            .map_err(|e| format!("Invalid JSON glacial config '{}': {e}", path.display()))
+    }
+
+    pub fn save_json(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create directory '{}': {e}", parent.display()))?;
+            }
+        }
+        let file = File::create(path)
+            .map_err(|e| format!("Failed to create glacial config '{}': {e}", path.display()))?;
+        serde_json::to_writer_pretty(BufWriter::new(file), self)
+            .map_err(|e| format!("Failed to write glacial config '{}': {e}", path.display()))
+    }
+
+    /// Synthesize or load the initial bedrock grid (`nx * ny`), adapting `(nx, ny)` automatically
+    /// to an input heightmap's dimensions when `adopt_image_dims` is true.
+    pub fn build_initial_bedrock(&mut self, adopt_image_dims: bool) -> Result<Vec<f64>, String> {
+        if self.simulation.dx <= 0.0 || !self.simulation.dx.is_finite() {
+            return Err("--dx must be finite and strictly positive".to_string());
+        }
+        if self.simulation.dt <= 0.0 || !self.simulation.dt.is_finite() {
+            return Err("--dt must be finite and strictly positive".to_string());
+        }
+
+        match self.initial_relief.kind {
+            GlacialInitialReliefKind::Heightmap => {
+                let Some(ref path) = self.initial_relief.image_path else {
+                    return Err("Glacial heightmap mode requires `--input <IMAGE>`".to_string());
+                };
+                let (iw, ih, norm) = read_normalized_grid(path)
+                    .map_err(|e| format!("Failed to read input heightmap '{}': {e}", path.display()))?;
+                if adopt_image_dims {
+                    self.simulation.nx = iw.max(4);
+                    self.simulation.ny = ih.max(4);
+                }
+                let nx = self.simulation.nx;
+                let ny = self.simulation.ny;
+                if nx < 4 || ny < 4 {
+                    return Err("Grid dimensions must be at least 4x4".to_string());
+                }
+                let offset = self.initial_relief.offset;
+                let amp = self.initial_relief.amplitude;
+                if iw == nx && ih == ny {
+                    Ok(norm.into_iter().map(|v| offset + v * amp).collect())
+                } else {
+                    Ok(resample_heightmap_bilinear(&norm, iw, ih, nx, ny, offset, amp))
+                }
+            }
+            kind => {
+                let nx = self.simulation.nx;
+                let ny = self.simulation.ny;
+                if nx < 4 || ny < 4 {
+                    return Err("Grid dimensions must be at least 4x4".to_string());
+                }
+                let dx = self.simulation.dx;
+                let amp = self.initial_relief.amplitude;
+                let grid = match kind {
+                    GlacialInitialReliefKind::AlpineValleys => {
+                        build_glacial_v_valley_mountain_grid(nx, ny, dx, self.seed, amp)
+                    }
+                    GlacialInitialReliefKind::CirqueMassif => {
+                        build_glacial_cirque_peak_grid(nx, ny, dx, self.seed, amp)
+                    }
+                    GlacialInitialReliefKind::PiedmontFront => {
+                        build_glacial_piedmont_front_grid(nx, ny, dx, self.seed, amp)
+                    }
+                    GlacialInitialReliefKind::Fractal => {
+                        let noise = SdNoise::new(self.seed);
+                        let freq = self.initial_relief.frequency;
+                        let octs = self.initial_relief.octaves.max(1);
+                        let pers = self.initial_relief.persistence;
+                        let offset = self.initial_relief.offset;
+                        let mut out = vec![0.0; nx * ny];
+                        out.par_chunks_mut(nx).enumerate().for_each(|(iy, row)| {
+                            let y_m = iy as f64 * dx;
+                            for (ix, cell) in row.iter_mut().enumerate() {
+                                let x_m = ix as f64 * dx;
+                                let fbm = noise.fbm2d(x_m * freq, y_m * freq, octs, 2.0, pers);
+                                *cell = offset + ((0.5 + 0.6 * fbm).clamp(0.0, 1.0)) * amp;
+                            }
+                        });
+                        out
+                    }
+                    GlacialInitialReliefKind::Heightmap => unreachable!(),
+                };
+                Ok(grid)
+            }
+        }
+    }
+}
+
+fn resample_heightmap_bilinear(
+    norm: &[f64],
+    iw: usize,
+    ih: usize,
+    nx: usize,
+    ny: usize,
+    offset: f64,
+    amp: f64,
+) -> Vec<f64> {
+    let mut out = vec![0.0; nx * ny];
+    let sx = (iw.saturating_sub(1) as f64) / (nx.saturating_sub(1).max(1) as f64);
+    let sy = (ih.saturating_sub(1) as f64) / (ny.saturating_sub(1).max(1) as f64);
+
+    out.par_chunks_mut(nx).enumerate().for_each(|(iy, row)| {
+        let fy = iy as f64 * sy;
+        let y0 = (fy.floor() as usize).min(ih - 1);
+        let y1 = (y0 + 1).min(ih - 1);
+        let ty = fy - (y0 as f64);
+        for (ix, cell) in row.iter_mut().enumerate() {
+            let fx = ix as f64 * sx;
+            let x0 = (fx.floor() as usize).min(iw - 1);
+            let x1 = (x0 + 1).min(iw - 1);
+            let tx = fx - (x0 as f64);
+            let v00 = norm[y0 * iw + x0];
+            let v10 = norm[y0 * iw + x1];
+            let v01 = norm[y1 * iw + x0];
+            let v11 = norm[y1 * iw + x1];
+            let top = v00 + tx * (v10 - v00);
+            let bot = v01 + tx * (v11 - v01);
+            *cell = offset + (top + ty * (bot - top)) * amp;
+        }
+    });
+    out
+}
+
+/// Resolve `GlacialJobConfig` obeying 4-tier precedence:
+/// `Base defaults < --preset <name> < --config <file.json> < Explicit CLI flags`.
+pub fn resolve_glacial_job_config(matches: &ArgMatches) -> Result<(GlacialJobConfig, bool), String> {
+    let mut cfg = GlacialJobConfig::default();
+
+    if is_cli(matches, "preset") {
+        if let Some(name) = matches.get_one::<String>("preset") {
+            cfg = glacial_preset_config(name)
+                .ok_or_else(|| format!("Unknown glacial preset '{name}'"))?;
+        }
+    }
+
+    if is_cli(matches, "config") {
+        if let Some(path) = matches.get_one::<PathBuf>("config") {
+            cfg = GlacialJobConfig::load_json(path)?;
+        }
+    }
+
+    let explicit_grid_dims = is_cli(matches, "grid-size")
+        || is_cli(matches, "grid-width")
+        || is_cli(matches, "grid-height")
+        || is_cli(matches, "config");
+
+    if is_cli(matches, "grid-size") {
+        let s = *matches.get_one::<usize>("grid-size").unwrap();
+        cfg.simulation.nx = s;
+        cfg.simulation.ny = s;
+    }
+    if is_cli(matches, "grid-width") {
+        cfg.simulation.nx = *matches.get_one::<usize>("grid-width").unwrap();
+    }
+    if is_cli(matches, "grid-height") {
+        cfg.simulation.ny = *matches.get_one::<usize>("grid-height").unwrap();
+    }
+    if is_cli(matches, "dx") {
+        cfg.simulation.dx = *matches.get_one::<f64>("dx").unwrap();
+    }
+    if is_cli(matches, "seed") {
+        cfg.seed = *matches.get_one::<i32>("seed").unwrap();
+    }
+
+    // Input Relief overrides
+    if is_cli(matches, "fractal") && matches.get_flag("fractal") {
+        cfg.initial_relief.kind = GlacialInitialReliefKind::Fractal;
+        cfg.initial_relief.image_path = None;
+    }
+    if is_cli(matches, "input") {
+        cfg.initial_relief.kind = GlacialInitialReliefKind::Heightmap;
+        cfg.initial_relief.image_path =
+            Some(matches.get_one::<PathBuf>("input").unwrap().clone());
+    }
+    if is_cli(matches, "elevation-scale") {
+        cfg.initial_relief.amplitude = *matches.get_one::<f64>("elevation-scale").unwrap();
+    }
+    if is_cli(matches, "elevation-offset") {
+        cfg.initial_relief.offset = *matches.get_one::<f64>("elevation-offset").unwrap();
+    }
+    if is_cli(matches, "amplitude") {
+        cfg.initial_relief.amplitude = *matches.get_one::<f64>("amplitude").unwrap();
+    }
+    if is_cli(matches, "frequency") {
+        cfg.initial_relief.frequency = *matches.get_one::<f64>("frequency").unwrap();
+    }
+    if is_cli(matches, "octaves") {
+        cfg.initial_relief.octaves = *matches.get_one::<u8>("octaves").unwrap();
+    }
+    if is_cli(matches, "persistence") {
+        cfg.initial_relief.persistence = *matches.get_one::<f64>("persistence").unwrap();
+    }
+
+    // Climate & Ice Flow overrides
+    if is_cli(matches, "ice-model") {
+        cfg.simulation.ice_model = match matches.get_one::<String>("ice-model").unwrap().as_str() {
+            "sia" => IceFlowModel::ShallowIce,
+            _ => IceFlowModel::Blatter,
+        };
+    }
+    if is_cli(matches, "layers") {
+        cfg.simulation.vertical_layers = (*matches.get_one::<usize>("layers").unwrap()).max(1);
+    }
+    if is_cli(matches, "dz-min") {
+        cfg.simulation.dz_min = *matches.get_one::<f64>("dz-min").unwrap();
+    }
+    if is_cli(matches, "blatter-iters") {
+        cfg.simulation.blatter_max_iters = *matches.get_one::<usize>("blatter-iters").unwrap();
+    }
+    if is_cli(matches, "ela") {
+        let ela = *matches.get_one::<f64>("ela").unwrap();
+        cfg.simulation.ela = ElaSchedule::Constant { ela };
+    }
+    if is_cli(matches, "ela-linear") {
+        let raw = matches.get_one::<String>("ela-linear").unwrap();
+        let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+        if parts.len() != 2 {
+            return Err(format!(
+                "Invalid --ela-linear '{raw}': expected 'START_M,END_M' (e.g. '2800,1300')"
+            ));
+        }
+        let start_ela: f64 = parts[0]
+            .parse()
+            .map_err(|_| format!("Invalid start ELA in --ela-linear '{raw}'"))?;
+        let end_ela: f64 = parts[1]
+            .parse()
+            .map_err(|_| format!("Invalid end ELA in --ela-linear '{raw}'"))?;
+        cfg.simulation.ela = ElaSchedule::Linear { start_ela, end_ela };
+    }
+    if is_cli(matches, "ela-cycle") {
+        let raw = matches.get_one::<String>("ela-cycle").unwrap();
+        let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+        if parts.len() != 3 {
+            return Err(format!(
+                "Invalid --ela-cycle '{raw}': expected 'GLACIAL_M,INTERGLACIAL_M,PERIOD_YR'"
+            ));
+        }
+        let glacial_ela: f64 = parts[0]
+            .parse()
+            .map_err(|_| format!("Invalid glacial ELA in --ela-cycle '{raw}'"))?;
+        let interglacial_ela: f64 = parts[1]
+            .parse()
+            .map_err(|_| format!("Invalid interglacial ELA in --ela-cycle '{raw}'"))?;
+        let period_years: f64 = parts[2]
+            .parse()
+            .map_err(|_| format!("Invalid period in --ela-cycle '{raw}'"))?;
+        cfg.simulation.ela = ElaSchedule::Cyclic {
+            glacial_ela,
+            interglacial_ela,
+            period_years,
+            glacial_duty_cycle: 0.72,
+        };
+    }
+    if is_cli(matches, "beta") {
+        cfg.simulation.beta = *matches.get_one::<f64>("beta").unwrap();
+    }
+    if is_cli(matches, "precip-max") {
+        cfg.simulation.precip_max = *matches.get_one::<f64>("precip-max").unwrap();
+    }
+
+    if is_cli(matches, "sliding-c") || is_cli(matches, "cold-altitude") || is_cli(matches, "cold-sliding-c") {
+        let c_temp = if is_cli(matches, "sliding-c") {
+            *matches.get_one::<f64>("sliding-c").unwrap()
+        } else {
+            match cfg.simulation.sliding {
+                SlidingMode::Uniform { c } => c,
+                SlidingMode::AltitudeDependent { c_temperate, .. } => c_temperate,
+                SlidingMode::CustomMap { .. } => 1_600.0,
+            }
+        };
+
+        if is_cli(matches, "cold-altitude") {
+            let cold_alt = *matches.get_one::<f64>("cold-altitude").unwrap();
+            let c_cold = if is_cli(matches, "cold-sliding-c") {
+                *matches.get_one::<f64>("cold-sliding-c").unwrap()
+            } else {
+                2.5e5
+            };
+            cfg.simulation.sliding = SlidingMode::AltitudeDependent {
+                c_temperate: c_temp,
+                c_cold,
+                cold_altitude: cold_alt,
+                transition_width: 280.0,
+            };
+        } else {
+            cfg.simulation.sliding = SlidingMode::Uniform { c: c_temp };
+        }
+    }
+
+    if is_cli(matches, "dt") {
+        cfg.simulation.dt = *matches.get_one::<f64>("dt").unwrap();
+    }
+    if is_cli(matches, "iterations") {
+        cfg.simulation.iterations = *matches.get_one::<usize>("iterations").unwrap();
+    }
+    if is_cli(matches, "cfl") {
+        cfg.simulation.cfl_factor = *matches.get_one::<f64>("cfl").unwrap();
+    }
+    if is_cli(matches, "multiscale-levels") {
+        cfg.simulation.multiscale_levels = *matches.get_one::<usize>("multiscale-levels").unwrap();
+    }
+    if is_cli(matches, "multiscale-factor") {
+        cfg.simulation.multiscale_factor = *matches.get_one::<f64>("multiscale-factor").unwrap();
+    }
+
+    // Erosion parameters & Fig. 5 process ablation switches
+    if is_cli(matches, "ice-shield") {
+        cfg.simulation.ice_shield_threshold = *matches.get_one::<f64>("ice-shield").unwrap();
+    }
+    if is_cli(matches, "k-abrasion") {
+        cfg.simulation.k_abrasion = *matches.get_one::<f64>("k-abrasion").unwrap();
+    }
+    if is_cli(matches, "l-abrasion") {
+        cfg.simulation.l_abrasion = *matches.get_one::<f64>("l-abrasion").unwrap();
+    }
+    if is_cli(matches, "k-quarrying") {
+        cfg.simulation.k_quarrying = *matches.get_one::<f64>("k-quarrying").unwrap();
+    }
+    if is_cli(matches, "k-hillslope") {
+        cfg.simulation.k_hillslope = *matches.get_one::<f64>("k-hillslope").unwrap();
+    }
+    if is_cli(matches, "k-fluvial") {
+        cfg.simulation.k_fluvial = *matches.get_one::<f64>("k-fluvial").unwrap();
+    }
+    if is_cli(matches, "m") {
+        cfg.simulation.m_fluvial = *matches.get_one::<f64>("m").unwrap();
+    }
+    if is_cli(matches, "n") {
+        cfg.simulation.n_fluvial = *matches.get_one::<f64>("n").unwrap();
+    }
+    if is_cli(matches, "k-debris") {
+        cfg.simulation.k_debris = *matches.get_one::<f64>("k-debris").unwrap();
+    }
+    if is_cli(matches, "k-debris-area") {
+        cfg.simulation.k_debris_area = *matches.get_one::<f64>("k-debris-area").unwrap();
+    }
+    if is_cli(matches, "critical-slope-deg") {
+        let deg = *matches.get_one::<f64>("critical-slope-deg").unwrap();
+        cfg.simulation.critical_slope = deg.clamp(0.0, 88.0).to_radians().tan();
+    }
+    if is_cli(matches, "uplift-rate") {
+        cfg.simulation.uplift_rate = *matches.get_one::<f64>("uplift-rate").unwrap();
+    }
+
+    if is_cli(matches, "no-abrasion") && matches.get_flag("no-abrasion") {
+        cfg.simulation.k_abrasion = 0.0;
+    }
+    if is_cli(matches, "no-quarrying") && matches.get_flag("no-quarrying") {
+        cfg.simulation.k_quarrying = 0.0;
+    }
+    if is_cli(matches, "no-hillslope") && matches.get_flag("no-hillslope") {
+        cfg.simulation.k_hillslope = 0.0;
+    }
+    if is_cli(matches, "no-fluvial") && matches.get_flag("no-fluvial") {
+        cfg.simulation.k_fluvial = 0.0;
+    }
+    if is_cli(matches, "no-debris") && matches.get_flag("no-debris") {
+        cfg.simulation.k_debris = 0.0;
+    }
+
+    // Render overrides
+    if is_cli(matches, "raster-size") {
+        let s = *matches.get_one::<usize>("raster-size").unwrap();
+        cfg.render.raster_width = Some(s);
+        cfg.render.raster_height = Some(s);
+    }
+    if is_cli(matches, "raster-width") {
+        cfg.render.raster_width = Some(*matches.get_one::<usize>("raster-width").unwrap());
+    }
+    if is_cli(matches, "raster-height") {
+        cfg.render.raster_height = Some(*matches.get_one::<usize>("raster-height").unwrap());
+    }
+    if is_cli(matches, "style") {
+        cfg.render.style = match matches.get_one::<String>("style").unwrap().as_str() {
+            "cartographic" => ColorPalette::Cartographic,
+            _ => ColorPalette::Alpine,
+        };
+    }
+    if is_cli(matches, "exaggeration") {
+        cfg.render.vertical_exaggeration = *matches.get_one::<f64>("exaggeration").unwrap();
+    }
+    if is_cli(matches, "max-elevation") {
+        cfg.render.max_elevation_override = Some(*matches.get_one::<f64>("max-elevation").unwrap());
+    }
+    if is_cli(matches, "no-ice") && matches.get_flag("no-ice") {
+        cfg.render.show_ice = false;
+    }
+    if is_cli(matches, "ice") && matches.get_flag("ice") {
+        cfg.render.show_ice = true;
+    }
+    if is_cli(matches, "no-rivers") && matches.get_flag("no-rivers") {
+        cfg.render.show_rivers = false;
+    }
+    if is_cli(matches, "no-lakes") && matches.get_flag("no-lakes") {
+        cfg.render.show_lakes = false;
+    }
+    if is_cli(matches, "bit-depth") {
+        cfg.render.heightmap_bit_depth = match matches.get_one::<String>("bit-depth").unwrap().as_str() {
+            "8" => 8,
+            _ => 16,
+        };
+    }
+    if is_cli(matches, "obj-surface") {
+        cfg.render.obj_surface = match matches.get_one::<String>("obj-surface").unwrap().as_str() {
+            "ice" => GlacialObjSurface::IceSurface,
+            _ => GlacialObjSurface::Bedrock,
+        };
+    }
+
+    let adopt_image_dims = !explicit_grid_dims;
+    Ok((cfg, adopt_image_dims))
 }

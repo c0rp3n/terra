@@ -9,6 +9,7 @@ members = [
     "crates/terra-hydrology",
     "crates/terra-hydraulic",
     "crates/terra-erosion",
+    "crates/terra-glacial",
     "crates/terra-sim",
     "crates/terra-render",
     "crates/terra-io",
@@ -31,6 +32,7 @@ terra-mesh = { path = "crates/terra-mesh" }
 terra-hydrology = { path = "crates/terra-hydrology" }
 terra-hydraulic = { path = "crates/terra-hydraulic" }
 terra-erosion = { path = "crates/terra-erosion" }
+terra-glacial = { path = "crates/terra-glacial" }
 terra-sim = { path = "crates/terra-sim" }
 terra-render = { path = "crates/terra-render" }
 terra-io = { path = "crates/terra-io" }

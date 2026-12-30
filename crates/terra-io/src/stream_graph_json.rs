@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter};
 use std::path::Path;
+use terra_glacial::{GlacialOutput, GlacialStepStats};
 use terra_types::{StepStats, TerrainOutput, Triangle, Vec2};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,4 +216,78 @@ pub fn save_stats_report_json(path: &Path, report: &SimulationStatsReport) -> io
     let file = File::create(path)?;
     serde_json::to_writer_pretty(BufWriter::new(file), report)
         .map_err(|e| io::Error::other(format!("JSON stats write error: {e}")))
+}
+
+/// Summary and per-step diagnostics for Cordonnier et al. (2023) glacial erosion (`terra glacial --save-stats`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlacialStatsReport {
+    pub nx: usize,
+    pub ny: usize,
+    pub dx: f64,
+    pub domain_width: f64,
+    pub domain_height: f64,
+    pub iterations_executed: usize,
+    pub min_bedrock: f64,
+    pub max_bedrock: f64,
+    pub mean_bedrock: f64,
+    pub max_ice_thickness: f64,
+    pub mean_ice_thickness: f64,
+    pub final_glaciated_area_km2: f64,
+    pub mean_total_erosion_m: f64,
+    pub max_total_erosion_m: f64,
+    pub elapsed_ms: f64,
+    pub history: Vec<GlacialStepStats>,
+}
+
+impl GlacialStatsReport {
+    pub fn from_output(output: &GlacialOutput, elapsed_ms: f64) -> Self {
+        let n = output.bedrock.len();
+        let inv_n = if n > 0 { 1.0 / (n as f64) } else { 0.0 };
+        let mean_bedrock = output.bedrock.iter().sum::<f64>() * inv_n;
+        let mean_ice_thickness = output.ice_thickness.iter().sum::<f64>() * inv_n;
+        let cell_km2 = (output.dx * output.dx) * 1.0e-6;
+        let final_glaciated_area_km2 =
+            (output.ice_thickness.iter().filter(|&&h| h > 1.0).count() as f64) * cell_km2;
+
+        let mut sum_erosion = 0.0_f64;
+        let mut max_erosion = 0.0_f64;
+        for (&z0, &z1) in output.initial_bedrock.iter().zip(output.bedrock.iter()) {
+            let e = (z0 - z1).max(0.0);
+            sum_erosion += e;
+            if e > max_erosion {
+                max_erosion = e;
+            }
+        }
+
+        Self {
+            nx: output.nx,
+            ny: output.ny,
+            dx: output.dx,
+            domain_width: output.domain_width(),
+            domain_height: output.domain_height(),
+            iterations_executed: output.history.len(),
+            min_bedrock: if n > 0 { output.min_bedrock() } else { 0.0 },
+            max_bedrock: if n > 0 { output.max_bedrock() } else { 0.0 },
+            mean_bedrock,
+            max_ice_thickness: if n > 0 { output.max_ice_thickness() } else { 0.0 },
+            mean_ice_thickness,
+            final_glaciated_area_km2,
+            mean_total_erosion_m: sum_erosion * inv_n,
+            max_total_erosion_m: max_erosion,
+            elapsed_ms,
+            history: output.history.clone(),
+        }
+    }
+}
+
+/// Write a pretty-printed `GlacialStatsReport` JSON file.
+pub fn save_glacial_stats_json(path: &Path, report: &GlacialStatsReport) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let file = File::create(path)?;
+    serde_json::to_writer_pretty(BufWriter::new(file), report)
+        .map_err(|e| io::Error::other(format!("JSON glacial stats write error: {e}")))
 }

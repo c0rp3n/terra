@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use terra::io::{load_terrain_output_json, read_normalized_grid, SimulationStatsReport};
+use terra::io::{
+    load_terrain_output_json, read_normalized_grid, GlacialStatsReport, SimulationStatsReport,
+};
 
 const TERRA_BIN: &str = env!("CARGO_BIN_EXE_terra");
 
@@ -303,6 +305,163 @@ fn cli_jobs_flag_preserves_byte_exact_determinism_and_validates_errors() {
     let bad_erode = Command::new(TERRA_BIN).arg("erode").output().unwrap();
     assert!(!bad_erode.status.success());
     assert!(String::from_utf8_lossy(&bad_erode.stderr).contains("error:"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_glacial_pipeline_presets_exports_and_parallel_determinism() {
+    let dir = temp_test_dir("glacial_pipeline");
+
+    // 1. `terra glacial --list-presets` & `terra presets --export glacial-cycle`
+    let list_out = Command::new(TERRA_BIN)
+        .args(["glacial", "--list-presets"])
+        .output()
+        .expect("failed to run terra glacial --list-presets");
+    assert!(list_out.status.success());
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    assert!(list_stdout.contains("alpine-valley"));
+    assert!(list_stdout.contains("piedmont"));
+    assert!(list_stdout.contains("glacial-cycle"));
+
+    let exported_cfg = dir.join("glacial_cycle.json");
+    let exp_out = Command::new(TERRA_BIN)
+        .args(["presets", "--export", "glacial-cycle", "-o"])
+        .arg(&exported_cfg)
+        .output()
+        .expect("failed to export glacial-cycle preset");
+    assert!(exp_out.status.success());
+    assert!(exported_cfg.exists());
+
+    // 2. Chained 2016 -> 2023 workflow: generate a fluvial mountain DEM, then glaciate it with `terra glacial --input`
+    let init_dem = dir.join("fluvial_base16.png");
+    let gen_res = Command::new(TERRA_BIN)
+        .args([
+            "-q",
+            "generate",
+            "--preset",
+            "cordillera",
+            "--samples",
+            "900",
+            "--iterations",
+            "10",
+            "--raster-size",
+            "48",
+            "--heightmap",
+        ])
+        .arg(&init_dem)
+        .output()
+        .expect("failed to generate initial DEM");
+    assert!(gen_res.status.success());
+    assert!(init_dem.exists());
+
+    let ice_png = dir.join("glaciated_ice.png");
+    let bedrock_png = dir.join("glaciated_bedrock.png");
+    let eroded_dem = dir.join("glaciated_dem.tiff");
+    let ice_map = dir.join("ice_thickness.png");
+    let mesh_obj = dir.join("glaciated_mesh.obj");
+    let stats_json = dir.join("glacial_stats.json");
+    let saved_cfg = dir.join("resolved_glacial.json");
+
+    let glac_res = Command::new(TERRA_BIN)
+        .args(["-j", "2", "glacial", "--input"])
+        .arg(&init_dem)
+        .args([
+            "--elevation-scale",
+            "2900",
+            "--dx",
+            "100",
+            "--ela",
+            "1450",
+            "--ice-model",
+            "blatter",
+            "--blatter-iters",
+            "14",
+            "--iterations",
+            "8",
+            "--snapshots",
+            "4,8",
+            "--raster-size",
+            "64",
+            "--save-config",
+        ])
+        .arg(&saved_cfg)
+        .arg("-o")
+        .arg(&ice_png)
+        .arg("--bedrock-output")
+        .arg(&bedrock_png)
+        .arg("--heightmap")
+        .arg(&eroded_dem)
+        .arg("--ice-map")
+        .arg(&ice_map)
+        .arg("--obj")
+        .arg(&mesh_obj)
+        .arg("--save-stats")
+        .arg(&stats_json)
+        .output()
+        .expect("failed to run terra glacial");
+    assert!(
+        glac_res.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&glac_res.stderr)
+    );
+
+    assert!(ice_png.exists());
+    assert!(bedrock_png.exists());
+    assert!(eroded_dem.exists());
+    assert!(ice_map.exists());
+    assert!(mesh_obj.exists());
+    assert!(stats_json.exists());
+    assert!(saved_cfg.exists());
+    assert!(dir.join("glaciated_ice_iter_0004.png").exists());
+    assert!(dir.join("glaciated_ice_iter_0008.png").exists());
+
+    // Ice-rendered PNG and ice-free bedrock PNG must differ when active ice is present
+    let report: GlacialStatsReport =
+        serde_json::from_slice(&fs::read(&stats_json).unwrap()).unwrap();
+    assert_eq!(report.nx, 48);
+    assert_eq!(report.ny, 48);
+    assert_eq!(report.iterations_executed, 8);
+    assert!(report.max_ice_thickness > 5.0);
+    assert_ne!(fs::read(&ice_png).unwrap(), fs::read(&bedrock_png).unwrap());
+
+    // 3. Byte-exact determinism between `-j 1` and `-j 4` on `terra glacial`
+    let run_glacial_jobs = |jobs: &str| -> (Vec<u8>, Vec<u8>) {
+        let p_png = dir.join(format!("det_ice_j{jobs}.png"));
+        let p_dem = dir.join(format!("det_dem_j{jobs}.png"));
+        let out = Command::new(TERRA_BIN)
+            .args([
+                "-q",
+                "-j",
+                jobs,
+                "glacial",
+                "--preset",
+                "piedmont",
+                "--grid-size",
+                "64",
+                "--blatter-iters",
+                "12",
+                "--iterations",
+                "6",
+                "-o",
+            ])
+            .arg(&p_png)
+            .arg("--heightmap")
+            .arg(&p_dem)
+            .output()
+            .expect("failed to run deterministic glacial job");
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (fs::read(&p_png).unwrap(), fs::read(&p_dem).unwrap())
+    };
+
+    let (g_png1, g_dem1) = run_glacial_jobs("1");
+    let (g_png4, g_dem4) = run_glacial_jobs("4");
+    assert_eq!(g_png1, g_png4, "Glacial shaded PNG bytes differed between -j 1 and -j 4");
+    assert_eq!(g_dem1, g_dem4, "Glacial bedrock DEM bytes differed between -j 1 and -j 4");
 
     let _ = fs::remove_dir_all(&dir);
 }

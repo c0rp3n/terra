@@ -815,6 +815,7 @@ dependencies = [
  "petgraph",
  "rayon",
  "terra-erosion",
+ "terra-glacial",
  "terra-hydraulic",
  "terra-hydrology",
  "terra-io",
@@ -849,6 +850,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "terra-glacial"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "serde",
+]
+
+[[package]]
 name = "terra-hydraulic"
 version = "0.1.0"
 dependencies = [
@@ -874,6 +883,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "terra-glacial",
  "terra-types",
  "tiff",
 ]

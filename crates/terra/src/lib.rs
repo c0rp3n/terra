@@ -2,9 +2,10 @@
 //!
 //! Umbrella crate re-exporting all specialized workspace sub-crates (`terra-types`, `terra-math`,
 //! `terra-noise`, `terra-uplift`, `terra-mesh`, `terra-hydrology`, `terra-hydraulic`,
-//! `terra-erosion`, `terra-sim`, `terra-render`, and `terra-io`).
+//! `terra-erosion`, `terra-glacial`, `terra-sim`, `terra-render`, and `terra-io`).
 
 pub use terra_hydraulic as erosion;
+pub use terra_glacial as glacial;
 pub use terra_io as io;
 pub use terra_math as math;
 pub use terra_noise as noise;
@@ -30,8 +31,15 @@ pub use types::{
 };
 
 // Convenience re-exports
-pub use coloriser::{render_shaded_terrain, RenderConfig, TerrainColorStyle};
+pub use coloriser::{
+    render_glacial_terrain, render_shaded_terrain, GlacialRenderConfig, RenderConfig,
+    TerrainColorStyle,
+};
 pub use fluvial_erosion::{FluvialErosion, StepStats};
+pub use glacial::{
+    ElaSchedule, GlacialConfig, GlacialOutput, GlacialSimulator, GlacialStepStats, IceFlowModel,
+    SlidingMode,
+};
 pub use rasteriser::{rasterize_barycentric, rasterize_gaussian};
 pub use stream_power_equation::StreamPowerEquation;
 pub use terrain_generator::{InitialHeights, TerrainConfig, TerrainGenerator, TerrainOutput};

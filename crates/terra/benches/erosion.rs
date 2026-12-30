@@ -5,9 +5,10 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use terra::delaunay::triangulate;
 use terra::poisson_disc_sampler::PoissonDiscSampler;
 use terra::{
-    rasterize_barycentric, rasterize_gaussian, render_shaded_terrain, ConstantUplift,
-    FluvialErosion, FlowGraph, FlowRouting, NoiseUplift, Rect, RenderConfig, StreamPowerEquation,
-    TerrainConfig, TerrainGenerator, ThermalSlopeMode, Uplift, sample_uplift_normalized,
+    rasterize_barycentric, rasterize_gaussian, render_shaded_terrain, ConstantUplift, ElaSchedule,
+    FluvialErosion, FlowGraph, FlowRouting, GlacialConfig, GlacialSimulator, IceFlowModel,
+    NoiseUplift, Rect, RenderConfig, StreamPowerEquation, TerrainConfig, TerrainGenerator,
+    ThermalSlopeMode, Uplift, sample_uplift_normalized,
 };
 
 const DOMAIN_SIZE: f64 = 50_000.0;
@@ -198,10 +199,52 @@ fn bench_dem_rasterisation_and_rendering(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_cordonnier_2023_glacial_step(c: &mut Criterion) {
+    let mut group = c.benchmark_group("cordonnier_2023_glacial_step");
+    group.sample_size(15);
+
+    for &(grid_n, model, label) in &[
+        (128usize, IceFlowModel::ShallowIce, "128x128_sia"),
+        (128usize, IceFlowModel::Blatter, "128x128_blatter3d"),
+        (256usize, IceFlowModel::ShallowIce, "256x256_sia"),
+        (256usize, IceFlowModel::Blatter, "256x256_blatter3d"),
+    ] {
+        let mut bedrock = vec![0.0; grid_n * grid_n];
+        for iy in 0..grid_n {
+            let uy = iy as f64 / ((grid_n - 1) as f64);
+            for ix in 0..grid_n {
+                let ux = ix as f64 / ((grid_n - 1) as f64);
+                let valley = (ux - 0.5).abs();
+                bedrock[iy * grid_n + ix] = 400.0 + 1_900.0 * uy + 950.0 * valley;
+            }
+        }
+        let cfg = GlacialConfig {
+            nx: grid_n,
+            ny: grid_n,
+            dx: 100.0,
+            ice_model: model,
+            ela: ElaSchedule::Constant { ela: 1_450.0 },
+            blatter_max_iters: 18,
+            ..GlacialConfig::default()
+        };
+        let mut sim = GlacialSimulator::new(cfg, bedrock);
+        // Warm up glacier accumulation & warm-started Blatter velocity state
+        for _ in 0..8 {
+            sim.step();
+        }
+        group.bench_function(label, |b| {
+            b.iter(|| black_box(sim.step()));
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     erosion_benches,
     bench_cordonnier_table1_single_step,
     bench_full_simulation_10k,
-    bench_dem_rasterisation_and_rendering
+    bench_dem_rasterisation_and_rendering,
+    bench_cordonnier_2023_glacial_step
 );
 criterion_main!(erosion_benches);

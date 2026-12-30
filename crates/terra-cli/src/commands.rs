@@ -1,9 +1,10 @@
 use crate::config::{
-    apply_render_cli_overrides, is_cli, resolve_job_config, DemMethod, InitialReliefKind,
-    ObjMeshMode, RenderOptionsSpec, SimulationJobConfig,
+    apply_render_cli_overrides, is_cli, resolve_glacial_job_config, resolve_job_config, DemMethod,
+    GlacialObjSurface, InitialReliefKind, ObjMeshMode, RenderOptionsSpec, SimulationJobConfig,
 };
 use crate::presets::{
-    build_graben_uplift_map, build_ridge_fault_uplift_map, preset_config, PRESET_CATALOG,
+    build_graben_uplift_map, build_ridge_fault_uplift_map, glacial_preset_config, preset_config,
+    GLACIAL_PRESET_CATALOG, PRESET_CATALOG,
 };
 use clap::ArgMatches;
 use rayon::prelude::*;
@@ -11,16 +12,19 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use terra::delaunay::triangulate;
+use terra::glacial::GridDrainage;
 use terra::io::{
-    load_terrain_output_json, save_stats_report_json, save_terrain_output_json, try_write_dem_obj,
-    try_write_image, try_write_obj, write_heightmap, HeightmapBitDepth, SimulationStatsReport,
+    load_terrain_output_json, save_glacial_stats_json, save_stats_report_json,
+    save_terrain_output_json, try_write_dem_obj, try_write_image, try_write_obj, write_heightmap,
+    GlacialStatsReport, HeightmapBitDepth, SimulationStatsReport,
 };
 use terra::noise::{ErosiveNoise, SdNoise};
 use terra::poisson_disc_sampler::PoissonDiscSampler;
 use terra::{
-    rasterize_barycentric, rasterize_gaussian, render_shaded_terrain, ConstantUplift, DiscUplift,
-    FluvialErosion, FlowGraph, NoiseUplift, PiecewiseUplift, Rect, SmoothUplift, TerrainConfig,
-    TerrainGenerator, TerrainOutput, Triangle, Uplift, Vec2,
+    rasterize_barycentric, rasterize_gaussian, render_glacial_terrain, render_shaded_terrain,
+    ConstantUplift, DiscUplift, FluvialErosion, FlowGraph, GlacialSimulator, NoiseUplift,
+    PiecewiseUplift, Rect, SmoothUplift, TerrainConfig, TerrainGenerator, TerrainOutput, Triangle,
+    Uplift, Vec2,
 };
 
 pub fn run_generate_or_erode(
@@ -377,34 +381,345 @@ pub fn run_uplift(matches: &ArgMatches, quiet: bool) -> Result<(), String> {
 
 pub fn run_presets(matches: &ArgMatches, quiet: bool) -> Result<(), String> {
     if let Some(name) = matches.get_one::<String>("export") {
-        let cfg: SimulationJobConfig =
-            preset_config(name).ok_or_else(|| format!("Unknown preset '{name}'"))?;
-        if let Some(out_path) = matches.get_one::<PathBuf>("output") {
-            cfg.save_json(out_path)?;
-            if !quiet {
-                println!("Exported preset '{name}' -> {}", out_path.display());
+        if let Some(cfg) = preset_config(name) {
+            let cfg: SimulationJobConfig = cfg;
+            if let Some(out_path) = matches.get_one::<PathBuf>("output") {
+                cfg.save_json(out_path)?;
+                if !quiet {
+                    println!("Exported fluvial preset '{name}' -> {}", out_path.display());
+                }
+            } else {
+                let json = serde_json::to_string_pretty(&cfg)
+                    .map_err(|e| format!("JSON serialization error: {e}"))?;
+                println!("{json}");
             }
-        } else {
-            let json = serde_json::to_string_pretty(&cfg)
-                .map_err(|e| format!("JSON serialization error: {e}"))?;
-            println!("{json}");
+            return Ok(());
+        }
+        if let Some(gcfg) = glacial_preset_config(name) {
+            if let Some(out_path) = matches.get_one::<PathBuf>("output") {
+                gcfg.save_json(out_path)?;
+                if !quiet {
+                    println!("Exported glacial preset '{name}' -> {}", out_path.display());
+                }
+            } else {
+                let json = serde_json::to_string_pretty(&gcfg)
+                    .map_err(|e| format!("JSON serialization error: {e}"))?;
+                println!("{json}");
+            }
+            return Ok(());
+        }
+        return Err(format!("Unknown preset '{name}'"));
+    }
+
+    println!("Available Cordonnier et al. (2016) fluvial & tectonic presets (`terra generate` / `terra erode`):\n");
+    println!(
+        "  {:<19} {:<24} DESCRIPTION",
+        "PRESET", "PAPER REFERENCE"
+    );
+    println!("  {}", "-".repeat(96));
+    for p in &PRESET_CATALOG {
+        println!("  {:<19} {:<24} {}", p.name, p.paper_ref, p.summary);
+    }
+
+    println!("\nAvailable Cordonnier et al. (2023) glacial erosion presets (`terra glacial`):\n");
+    println!(
+        "  {:<19} {:<24} DESCRIPTION",
+        "PRESET", "PAPER REFERENCE"
+    );
+    println!("  {}", "-".repeat(96));
+    for p in &GLACIAL_PRESET_CATALOG {
+        println!("  {:<19} {:<24} {}", p.name, p.paper_ref, p.summary);
+    }
+
+    println!("\nExamples:");
+    println!("  terra generate --preset cordillera --samples 25000 -o output/cordillera.png");
+    println!("  terra glacial --preset alpine-valley -o output/glacial_ice.png --bedrock-output output/glacial_bedrock.png");
+    println!("  terra presets --export glacial-cycle -o glacial_cycle.json");
+    Ok(())
+}
+
+pub fn run_glacial(matches: &ArgMatches, quiet: bool) -> Result<(), String> {
+    if matches.get_flag("list-presets") {
+        println!("Available Cordonnier et al. (2023) glacial erosion presets (`terra glacial`):\n");
+        println!(
+            "  {:<19} {:<24} DESCRIPTION",
+            "PRESET", "PAPER REFERENCE"
+        );
+        println!("  {}", "-".repeat(96));
+        for p in &GLACIAL_PRESET_CATALOG {
+            println!("  {:<19} {:<24} {}", p.name, p.paper_ref, p.summary);
         }
         return Ok(());
     }
 
-    println!("Available Cordonnier et al. (2016) simulation presets:\n");
-    println!(
-        "  {:<17} {:<20} DESCRIPTION",
-        "PRESET", "PAPER REFERENCE"
-    );
-    println!("  {}", "-".repeat(92));
-    for p in &PRESET_CATALOG {
-        println!("  {:<17} {:<20} {}", p.name, p.paper_ref, p.summary);
+    let (mut job, adopt_image_dims) = resolve_glacial_job_config(matches)?;
+    let initial_bedrock = job.build_initial_bedrock(adopt_image_dims)?;
+
+    if let Some(save_cfg_path) = matches.get_one::<PathBuf>("save-config") {
+        job.save_json(save_cfg_path)?;
+        if !quiet {
+            println!("Saved glacial configuration to {}", save_cfg_path.display());
+        }
     }
-    println!("\nExample:");
-    println!("  terra generate --preset cordillera --samples 25000 -o output/cordillera.png");
-    println!("  terra presets --export canyon -o canyon.json");
+
+    let snapshot_steps = parse_snapshot_steps(matches.get_one::<String>("snapshots"))?;
+
+    let explicit_shaded = matches.get_one::<PathBuf>("output").cloned();
+    let bedrock_shaded_path = matches.get_one::<PathBuf>("bedrock-output").cloned();
+    let heightmap_path = matches.get_one::<PathBuf>("heightmap").cloned();
+    let ice_map_path = matches.get_one::<PathBuf>("ice-map").cloned();
+    let obj_path = matches.get_one::<PathBuf>("obj").cloned();
+    let stats_json_path = matches.get_one::<PathBuf>("save-stats").cloned();
+    let has_save_config = matches.contains_id("save-config") && is_cli(matches, "save-config");
+
+    let shaded_path = if explicit_shaded.is_none()
+        && bedrock_shaded_path.is_none()
+        && heightmap_path.is_none()
+        && ice_map_path.is_none()
+        && obj_path.is_none()
+        && stats_json_path.is_none()
+        && !has_save_config
+    {
+        Some(PathBuf::from("output/glacial.png"))
+    } else {
+        explicit_shaded
+    };
+
+    let sim_cfg = &job.simulation;
+    let (rw, rh) = job.render.resolved_dimensions(sim_cfg.nx, sim_cfg.ny);
+
+    if !quiet {
+        println!(
+            "Simulating {:.1}x{:.1} km glacial terrain ({}x{} grid, dx={:.1} m, model={:?}, steps={}, dt={:.1} yr, seed={})...",
+            sim_cfg.domain_width() * 1.0e-3,
+            sim_cfg.domain_height() * 1.0e-3,
+            sim_cfg.nx,
+            sim_cfg.ny,
+            sim_cfg.dx,
+            sim_cfg.ice_model,
+            sim_cfg.iterations,
+            sim_cfg.dt,
+            job.seed
+        );
+    }
+
+    let snap_base_path = shaded_path
+        .clone()
+        .or_else(|| bedrock_shaded_path.clone())
+        .unwrap_or_else(|| PathBuf::from("output/glacial.png"));
+    let mut snapshot_error: Option<String> = None;
+
+    let t0 = Instant::now();
+    let output = GlacialSimulator::simulate_with_observer(
+        sim_cfg,
+        initial_bedrock,
+        |iter_1_based, sim, _stats| {
+            if snapshot_error.is_none() && snapshot_steps.contains(&iter_1_based) {
+                let snap_file = derive_snapshot_path(&snap_base_path, iter_1_based);
+                let bmp = render_glacial_terrain(
+                    sim.bedrock(),
+                    sim.ice_thickness(),
+                    Some(sim.filled_bedrock()),
+                    Some(sim.drainage_area()),
+                    sim_cfg.nx,
+                    sim_cfg.ny,
+                    sim_cfg.dx,
+                    rw,
+                    rh,
+                    &job.render.to_render_config(None),
+                );
+                if let Err(e) = try_write_image(&snap_file, &bmp) {
+                    snapshot_error = Some(format!(
+                        "Failed to write glacial snapshot '{}': {e}",
+                        snap_file.display()
+                    ));
+                } else if !quiet {
+                    println!("  [snapshot iter {iter_1_based}] -> {}", snap_file.display());
+                }
+            }
+        },
+    );
+    let sim_elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(err) = snapshot_error {
+        return Err(err);
+    }
+
+    let report = GlacialStatsReport::from_output(&output, sim_elapsed_ms);
+
+    if !quiet {
+        println!(
+            "Completed {} steps on {}x{} grid in {:.1} ms | bedrock: {:.1}..{:.1} m | max ice: {:.1} m ({:.1} km^2) | max erosion: {:.1} m",
+            output.history.len(),
+            output.nx,
+            output.ny,
+            sim_elapsed_ms,
+            report.min_bedrock,
+            report.max_bedrock,
+            report.max_ice_thickness,
+            report.final_glaciated_area_km2,
+            report.max_total_erosion_m,
+        );
+    }
+
+    if let Some(ref stats_path) = stats_json_path {
+        save_glacial_stats_json(stats_path, &report).map_err(|e| {
+            format!(
+                "Failed to save glacial stats JSON '{}': {e}",
+                stats_path.display()
+            )
+        })?;
+        if !quiet {
+            println!("Wrote glacial stats JSON: {}", stats_path.display());
+        }
+    }
+
+    // Recompute final filled bedrock surface once if any shaded image needs lake/tarn water levels
+    let filled_bedrock = if shaded_path.is_some() || bedrock_shaded_path.is_some() {
+        let mut gd = GridDrainage::new(output.nx, output.ny);
+        gd.update(&output.bedrock, output.dx);
+        Some(gd.filled_elevation)
+    } else {
+        None
+    };
+
+    if let Some(ref path) = shaded_path {
+        let bmp = render_glacial_terrain(
+            &output.bedrock,
+            &output.ice_thickness,
+            filled_bedrock.as_deref(),
+            Some(&output.drainage_area),
+            output.nx,
+            output.ny,
+            output.dx,
+            rw,
+            rh,
+            &job.render.to_render_config(None),
+        );
+        try_write_image(path, &bmp)
+            .map_err(|e| format!("Failed to write shaded PNG '{}': {e}", path.display()))?;
+        if !quiet {
+            println!("Wrote shaded glacial relief PNG ({rw}x{rh}): {}", path.display());
+        }
+    }
+
+    if let Some(ref path) = bedrock_shaded_path {
+        let bmp = render_glacial_terrain(
+            &output.bedrock,
+            &output.ice_thickness,
+            filled_bedrock.as_deref(),
+            Some(&output.drainage_area),
+            output.nx,
+            output.ny,
+            output.dx,
+            rw,
+            rh,
+            &job.render.to_render_config(Some(false)),
+        );
+        try_write_image(path, &bmp).map_err(|e| {
+            format!(
+                "Failed to write exposed bedrock shaded PNG '{}': {e}",
+                path.display()
+            )
+        })?;
+        if !quiet {
+            println!(
+                "Wrote exposed post-glacial bedrock PNG ({rw}x{rh}): {}",
+                path.display()
+            );
+        }
+    }
+
+    if let Some(ref path) = heightmap_path {
+        let dem = resample_output_grid(&output.bedrock, output.nx, output.ny, rw, rh);
+        let range = job
+            .render
+            .max_elevation_override
+            .map(|max_h| (output.min_bedrock().min(0.0), max_h));
+        write_heightmap(path, rw, rh, &dem, range, job.render.bit_depth())
+            .map_err(|e| format!("Failed to write bedrock heightmap '{}': {e}", path.display()))?;
+        if !quiet {
+            println!(
+                "Wrote {:?} bedrock DEM heightmap ({rw}x{rh}): {}",
+                job.render.bit_depth(),
+                path.display()
+            );
+        }
+    }
+
+    if let Some(ref path) = ice_map_path {
+        let ice_dem = resample_output_grid(&output.ice_thickness, output.nx, output.ny, rw, rh);
+        let max_ice = output.max_ice_thickness().max(1.0);
+        write_heightmap(
+            path,
+            rw,
+            rh,
+            &ice_dem,
+            Some((0.0, max_ice)),
+            job.render.bit_depth(),
+        )
+        .map_err(|e| format!("Failed to write ice thickness map '{}': {e}", path.display()))?;
+        if !quiet {
+            println!(
+                "Wrote {:?} glacier ice-thickness map ({rw}x{rh}, max={:.1} m): {}",
+                job.render.bit_depth(),
+                max_ice,
+                path.display()
+            );
+        }
+    }
+
+    if let Some(ref path) = obj_path {
+        let surface = match job.render.obj_surface {
+            GlacialObjSurface::Bedrock => output.bedrock.clone(),
+            GlacialObjSurface::IceSurface => output.surface_elevation(),
+        };
+        try_write_dem_obj(
+            path,
+            &surface,
+            output.nx,
+            output.ny,
+            output.domain_width(),
+            output.domain_height(),
+        )
+        .map_err(|e| format!("Failed to write glacial OBJ '{}': {e}", path.display()))?;
+        if !quiet {
+            println!(
+                "Wrote regular grid 3D mesh OBJ ({}x{}, {:?}): {}",
+                output.nx,
+                output.ny,
+                job.render.obj_surface,
+                path.display()
+            );
+        }
+    }
+
     Ok(())
+}
+
+fn resample_output_grid(grid: &[f64], nx: usize, ny: usize, rw: usize, rh: usize) -> Vec<f64> {
+    if nx == rw && ny == rh {
+        return grid.to_vec();
+    }
+    let mut out = vec![0.0; rw * rh];
+    let sx = (nx.saturating_sub(1) as f64) / (rw.saturating_sub(1).max(1) as f64);
+    let sy = (ny.saturating_sub(1) as f64) / (rh.saturating_sub(1).max(1) as f64);
+    out.par_chunks_mut(rw).enumerate().for_each(|(py, row)| {
+        let fy = py as f64 * sy;
+        let y0 = (fy.floor() as usize).min(ny - 1);
+        let y1 = (y0 + 1).min(ny - 1);
+        let ty = fy - (y0 as f64);
+        for (px, cell) in row.iter_mut().enumerate() {
+            let fx = px as f64 * sx;
+            let x0 = (fx.floor() as usize).min(nx - 1);
+            let x1 = (x0 + 1).min(nx - 1);
+            let tx = fx - (x0 as f64);
+            let top = grid[y0 * nx + x0] + tx * (grid[y0 * nx + x1] - grid[y0 * nx + x0]);
+            let bot = grid[y1 * nx + x0] + tx * (grid[y1 * nx + x1] - grid[y1 * nx + x0]);
+            *cell = top + ty * (bot - top);
+        }
+    });
+    out
 }
 
 fn export_visual_artifacts(
